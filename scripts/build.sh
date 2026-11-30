@@ -14,6 +14,7 @@
 #   apt/<id>/Packages, ...      the APT index, in the apt modes pages-raw and mirror
 #   apt/<id>/mirrors.txt        the mirror list, in the apt mode mirror
 #   apt/<id>.sources, rpm/<id>.repo, gpg.asc
+#   apk/<id>/<arch>/Packages.adb, apk/<id>.list, apk/<key name>  see scripts/apk-index.sh
 #   state/<id>.txt              the settings and release assets the indexes were built
 #                               from
 # A run only downloads the packages of releases it has no metadata for yet and skips a
@@ -48,6 +49,7 @@
 #   GPG_PASSPHRASE      passphrase of that key
 #   GITHUB_TOKEN        optional, for the GitHub API rate limit
 #   GITHUB_API_URL      default https://api.github.com
+#   APK_KEY, APK_KEY_NAME, APK_IMAGE  for the apk indexes, see scripts/apk-index.sh
 #   FORCE               true rebuilds every repository even if its releases did not change
 set -euo pipefail
 shopt -s nullglob
@@ -71,6 +73,7 @@ skip_unsigned_rpms="${SKIP_UNSIGNED_RPMS:-true}"
 rpm_priority="${RPM_PRIORITY:-}"
 public_key="$(realpath "${PUBLIC_KEY:?PUBLIC_KEY is required}")"
 api_url="${GITHUB_API_URL:-https://api.github.com}"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 
@@ -96,8 +99,8 @@ sign() {
 # The key, indented for the Signed-By field of a .sources file.
 signed_by="$(sed 's/^$/./; s/^/    /' "${public_key}")"
 
-# Published releases with a matching tag as "<tag> <asset name> <download url> <asset id>"
-# lines, for the .deb and .rpm assets, from MIN_VERSION on. Drafts and pre-releases stay
+# Published releases with a matching tag as "<tag> <asset name> <download url> <asset id>
+# <size>" lines, for the .deb, .rpm and .apk assets, from MIN_VERSION on. Drafts and pre-releases stay
 # out.
 releases() {
   local repo="$1" page=1 out
@@ -108,9 +111,9 @@ releases() {
     jq -r --arg tags "${tag_pattern}" --arg exclude "${exclude_assets}" '
       .[] | select(.draft == false and .prerelease == false and (.tag_name | test($tags)))
       | .tag_name as $tag | .assets[]
-      | select(.name | test("\\.(deb|rpm)$"))
+      | select(.name | test("\\.(deb|rpm|apk)$"))
       | select($exclude == "" or (.name | test($exclude) | not))
-      | "\($tag) \(.name) \(.browser_download_url) \(.id)"' <<<"${out}"
+      | "\($tag) \(.name) \(.browser_download_url) \(.id) \(.size)"' <<<"${out}"
     page=$((page + 1))
   done | sort | while read -r tag rest; do
     # sort -V puts the older of two versions first.
@@ -234,8 +237,15 @@ EOF
 
 rpm_repo() {
   local id="$1" repo="$2" tags="$3" assets="$4"
-  local tag meta rpm dir="${site}/rpm/${id}"
+  local tag meta rpm dir="${site}/rpm/${id}" base
+  base="$(apt_base "${repo}")"
+  # The per-release metadata of an earlier layout (xml:base of the release, no relative
+  # path) can't be reused.
+  if [[ "$(cat "${dir}/releases/.layout" 2>/dev/null)" != "${rpm_layout} ${base}" ]]; then
+    rm -rf "${dir}/releases"
+  fi
   mkdir -p "${dir}/releases"
+  echo "${rpm_layout} ${base}" >"${dir}/releases/.layout"
   for tag in ${tags}; do
     meta="${dir}/releases/${tag}"
     [[ ! -s "${meta}/repodata/repomd.xml" ]] || continue
@@ -249,8 +259,12 @@ rpm_repo() {
       done
     fi
     mkdir -p "${meta}"
+    # dnf takes the location from xml:base (the base) and href (the rest of the URL),
+    # zypper ignores xml:base: Pages has no package and answers 404, and zypper takes
+    # the next baseurl of the .repo file, the base.
     createrepo_c --quiet --no-database --simple-md-filenames \
-      --baseurl "https://github.com/${repo}/releases/download/${tag}/" \
+      --baseurl "${base}" \
+      --location-prefix "${repo#"${base#https://github.com/}"}/releases/download/${tag}/" \
       --outputdir "${meta}" "${work}/rpm/${tag}"
     rm -rf "${work}/rpm/${tag}"
   done
@@ -274,6 +288,7 @@ rpm_repo() {
     echo "[${owner}-${id}]"
     echo "name=${id} from ${owner}"
     echo "baseurl=${pages_url}/rpm/${id}/"
+    echo "        ${base}"
     echo "enabled=1"
     echo "gpgcheck=1"
     echo "repo_gpgcheck=1"
@@ -283,6 +298,8 @@ rpm_repo() {
     fi
   } >"${site}/rpm/${id}.repo"
 }
+
+rpm_layout=2
 
 # Repository names become directory names and tags; two owners with the same repository
 # name would share them.
@@ -300,7 +317,10 @@ touch "${site}/.nojekyll"
 settings="# apt-mode=${apt_mode} prefix=${apt_release_prefix} branch=${branch} pages=${pages_url}"
 settings+=" tags=${tag_pattern} min=${min_version} exclude=${exclude_assets}"
 settings+=" unsigned=${skip_unsigned_rpms} priority=${rpm_priority}"
-settings+=" key=$(sha256sum "${public_key}" | cut -d' ' -f1)"
+settings+=" key=$(sha256sum "${public_key}" | cut -d' ' -f1) rpm-layout=${rpm_layout}"
+if [[ -n "${APK_KEY:-}" ]]; then
+  settings+=" apk-key=$(sha256sum "${APK_KEY}" | cut -d' ' -f1) apk-key-name=${APK_KEY_NAME:-}"
+fi
 
 changed=()
 for repo in ${repositories}; do
@@ -312,8 +332,9 @@ for repo in ${repositories}; do
   assets="$(releases "${repo}")"
   deb_tags="$(awk '$2 ~ /\.deb$/ { print $1 }' <<<"${assets}" | sort -uV)"
   rpm_tags="$(awk '$2 ~ /\.rpm$/ { print $1 }' <<<"${assets}" | sort -uV)"
-  if [[ -z "${deb_tags}" && -z "${rpm_tags}" ]]; then
-    echo "::error::no releases with .deb or .rpm assets in ${repo}"
+  apk_tags="$(awk '$2 ~ /\.apk$/ { print $1 }' <<<"${assets}" | sort -uV)"
+  if [[ -z "${deb_tags}" && -z "${rpm_tags}" && -z "${apk_tags}" ]]; then
+    echo "::error::no releases with .deb, .rpm or .apk assets in ${repo}"
     exit 1
   fi
   state="$(printf '%s\n' "${settings}" && awk '{ print $1, $2, $4 }' <<<"${assets}")"
@@ -323,12 +344,20 @@ for repo in ${repositories}; do
     continue
   fi
   echo "${id}: building indexes for $(wc -w <<<"${deb_tags}") releases with .deb," \
-    "$(wc -w <<<"${rpm_tags}") with .rpm"
+    "$(wc -w <<<"${rpm_tags}") with .rpm, $(wc -w <<<"${apk_tags}") with .apk"
   if [[ -n "${deb_tags}" ]]; then
     apt_index "${id}" "${repo}" "${deb_tags}" "${assets}"
   fi
   if [[ -n "${rpm_tags}" ]]; then
     rpm_repo "${id}" "${repo}" "${rpm_tags}" "${assets}"
+  fi
+  if [[ -n "${apk_tags}" ]]; then
+    if [[ -z "${APK_KEY:-}" ]]; then
+      echo "::error::${repo} has .apk assets: set apk-private-key, or leave them out with exclude-assets"
+      exit 1
+    fi
+    awk '$2 ~ /\.apk$/' <<<"${assets}" >"${work}/apk-assets.txt"
+    PAGES_URL="${pages_url}" "${script_dir}/apk-index.sh" "${site}" "${id}" "${repo}" "${work}/apk-assets.txt"
   fi
   printf '%s\n' "${state}" >"${site}/state/${id}.txt"
   changed+=("${id}")

@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Builds the apk v3 indexes of one repository, called by scripts/build.sh.
+#
+#   scripts/apk-index.sh <site> <id> <owner/repo> <assets file>
+#
+# <assets file> holds the repository's .apk assets as "<tag> <name> <download url>
+# <asset id> <size>" lines. For every architecture <arch> it writes, on the site:
+#   apk/<id>/<arch>/Packages.adb   the index, signed with APK_KEY
+#   apk/<id>/<arch>/packages.txt   the packages in the index (cache)
+#   apk/<id>/<arch>/pkgname-spec   the download URL template of the index (cache)
+#   apk/<id>/packages.txt          name, version and arch of every asset (cache)
+#   apk/<id>.list                  the line for /etc/apk/repositories.d/
+#
+# An apk v3 index has one pkgname-spec: a URL template with ${name} and ${version} that
+# apk turns into a package's download URL. This script derives it from the assets, so
+# a release's tag and the package file names must follow from the package name and
+# version, for example tag v${version} and file ${name}_${version}_x86_64.apk. Packages
+# that don't fit the template of most of their architecture's packages stay out, with a
+# warning, and so do noarch packages.
+#
+# apk mkndx comes from apk-tools 3 and runs in an Alpine container. Packages that are
+# already in the previous index are not downloaded again: mkndx takes them from the
+# previous index when it gets a placeholder file of the same path and size.
+#
+# Environment:
+#   APK_KEY            RSA private key (PEM) that signs the indexes (required)
+#   APK_KEY_NAME       file name of the public key on the site, apk/<name>
+#   APK_IMAGE          container image with apk-tools 3
+#   PAGES_URL          URL of the Pages site (required)
+#   GITHUB_SERVER_URL  default https://github.com
+#   FORCE              true rebuilds the indexes from scratch
+set -euo pipefail
+shopt -s nullglob
+
+usage="usage: scripts/apk-index.sh <site> <id> <owner/repo> <assets file>"
+site="$(realpath "${1:?${usage}}")"
+id="${2:?${usage}}"
+repo="${3:?${usage}}"
+assets_file="$(realpath "${4:?${usage}}")"
+key="$(realpath "${APK_KEY:?APK_KEY is required}")"
+key_name="${APK_KEY_NAME:?APK_KEY_NAME is required}"
+image="${APK_IMAGE:?APK_IMAGE is required}"
+pages_url="${PAGES_URL:?PAGES_URL is required}"
+server="${GITHUB_SERVER_URL:-https://github.com}"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+
+curl_args=(--fail --silent --show-error --location --retry 5 --retry-all-errors)
+dir="${site}/apk/${id}"
+mkdir -p "${dir}" "${work}/dl" "${work}/ndx"
+touch "${dir}/packages.txt"
+
+# Metadata of new assets. packages.txt has "<asset id> <name> <version> <arch>" lines.
+: >"${work}/packages.txt"
+: >"${work}/new.txt"
+while read -r _ file url asset_id size; do
+  if grep -q "^${asset_id} " "${dir}/packages.txt"; then
+    grep "^${asset_id} " "${dir}/packages.txt" >>"${work}/packages.txt"
+  else
+    mkdir -p "${work}/dl/${asset_id}"
+    curl "${curl_args[@]}" -o "${work}/dl/${asset_id}/${file}" "${url}"
+    echo "${asset_id} dl/${asset_id}/${file}" >>"${work}/new.txt"
+  fi
+done <"${assets_file}"
+if [[ -s "${work}/new.txt" ]]; then
+  docker run --rm --network none -v "${work}:/work" -w /work "${image}" sh -euc '
+    while read -r asset_id file; do
+      apk mkndx --quiet --allow-untrusted -o /tmp/one.adb "${file}"
+      apk adbdump /tmp/one.adb | awk -v id="${asset_id}" "
+        \$1 == \"-\" && \$2 == \"name:\" { name = \$3 }
+        \$1 == \"version:\" { version = \$2 }
+        \$1 == \"arch:\" { print id, name, version, \$2 }"
+    done <new.txt' >>"${work}/packages.txt"
+fi
+cp "${work}/packages.txt" "${dir}/packages.txt"
+
+# The plan per architecture: "<arch> <spec>" and "<arch> <asset id> <path> <size>" lines.
+python3 -I "${script_dir}/apk-plan.py" "${assets_file}" "${work}/packages.txt" "${server}" "${repo}" \
+  >"${work}/plan.txt"
+
+archs="$(awk '$1 == "spec" { print $2 }' "${work}/plan.txt")"
+for arch_dir in "${dir}"/*/; do
+  arch="$(basename "${arch_dir}")"
+  grep -qxF "${arch}" <<<"${archs}" || rm -rf "${arch_dir}"
+done
+
+for arch in ${archs}; do
+  spec="$(awk -v a="${arch}" '$1 == "spec" && $2 == a { print $3 }' "${work}/plan.txt")"
+  out="${dir}/${arch}"
+  mkdir -p "${out}"
+  # The previous index only helps if its template is the same.
+  reuse=false
+  if [[ "${FORCE:-false}" != true && -s "${out}/Packages.adb" && -f "${out}/pkgname-spec" ]] &&
+    [[ "$(cat "${out}/pkgname-spec")" == "${spec}" ]]; then
+    reuse=true
+    cp "${out}/Packages.adb" "${work}/ndx/previous.adb"
+    # mkndx reuses an entry for a file not newer than the index: the placeholders below,
+    # never a download of this run.
+    touch -d @1 "${work}/ndx/previous.adb"
+  fi
+  args=()
+  while read -r _ asset_id path size; do
+    mkdir -p "${work}/ndx/$(dirname "${path}")"
+    if [[ "${reuse}" == true ]] && grep -qx "${asset_id}" "${out}/packages.txt"; then
+      # Same path and size, older than the previous index: mkndx copies its entry.
+      truncate -s "${size}" "${work}/ndx/${path}"
+      touch -d @0 "${work}/ndx/${path}"
+    else
+      downloaded=("${work}/dl/${asset_id}"/*)
+      if ((${#downloaded[@]})); then
+        mv "${downloaded[0]}" "${work}/ndx/${path}"
+      else
+        url="$(awk -v id="${asset_id}" '$4 == id { print $3 }' "${assets_file}")"
+        curl "${curl_args[@]}" -o "${work}/ndx/${path}" "${url}"
+      fi
+    fi
+    args+=("${path}")
+  done < <(awk -v a="${arch}" '$1 == "pkg" && $2 == a { print $2, $3, $4, $5 }' "${work}/plan.txt")
+
+  previous=()
+  if [[ "${reuse}" == true ]]; then
+    previous=(--index previous.adb)
+  fi
+  echo "${id}: apk index for ${arch} with ${#args[@]} packages"
+  docker run --rm --network none -v "${work}/ndx:/work" -v "${key}:/key.rsa:ro" -w /work \
+    "${image}" apk mkndx --allow-untrusted --sign-key /key.rsa "${previous[@]}" \
+    --pkgname-spec "${spec}" --description "${id} from ${repo}" -o new.adb "${args[@]}"
+  mv "${work}/ndx/new.adb" "${out}/Packages.adb"
+  printf '%s\n' "${spec}" >"${out}/pkgname-spec"
+  awk -v a="${arch}" '$1 == "pkg" && $2 == a { print $3 }' "${work}/plan.txt" >"${out}/packages.txt"
+  # Only the placeholders and packages of this architecture.
+  find "${work}/ndx" -mindepth 1 -delete
+done
+
+# apk expands ${APK_ARCH} in repository lines.
+# shellcheck disable=SC2016
+printf '%s/apk/%s/${APK_ARCH}/Packages.adb\n' "${pages_url}" "${id}" >"${site}/apk/${id}.list"
+openssl rsa -in "${key}" -pubout -out "${site}/apk/${key_name}" 2>/dev/null

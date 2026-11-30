@@ -1,6 +1,6 @@
 name: Release package index
 description: >-
-  Signed APT and RPM repositories for the .deb and .rpm assets of GitHub releases. Only the
+  Signed APT, RPM and apk repositories for the .deb, .rpm and .apk assets of GitHub releases. Only the
   indexes are published; the packages stay in the releases.
 author: jkroepke
 branding:
@@ -83,6 +83,21 @@ inputs:
   smoke-test-rpm-images:
     description: Container images for the RPM smoke test, separated by whitespace. Empty skips it.
     default: registry.fedoraproject.org/fedora:43
+  smoke-test-apk-images:
+    description: Container images with apk-tools 3 for the apk smoke test, separated by whitespace. Empty skips it.
+    default: docker.io/library/alpine:3.23
+  apk-private-key:
+    description: >-
+      RSA private key (PEM, without passphrase) that signs the apk indexes. Needed when
+      publishing a repository with .apk assets. Runs that do not publish use a throwaway
+      key.
+    default: ""
+  apk-key-name:
+    description: File name of the apk public key on the site (apk/<name>); users put it into /etc/apk/keys/. Default <owner>.rsa.pub.
+    default: ""
+  apk-image:
+    description: Container image with apk-tools 3 that builds the apk indexes.
+    default: docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
   smoke-test-command:
     description: Shell command run in the container after each install, with $PACKAGE set to the package name. Empty runs nothing.
     default: '"$PACKAGE" --version'
@@ -155,6 +170,7 @@ runs:
         GPG_PASSPHRASE: ${{ inputs.gpg-passphrase }}
         GPG_FINGERPRINT: ${{ inputs.gpg-fingerprint }}
         PUBLIC_KEY_FILE: ${{ inputs.public-key-file }}
+        APK_PRIVATE_KEY: ${{ inputs.apk-private-key }}
       run: |
         "${GITHUB_ACTION_PATH}/scripts/setup-gpg.sh" "${RELEASE_PKG_INDEX_KEY}"
 
@@ -178,12 +194,15 @@ runs:
         GPG_PASSPHRASE: ${{ inputs.publish == 'true' && inputs.gpg-passphrase || '' }}
         GITHUB_TOKEN: ${{ inputs.token }}
         FORCE: ${{ inputs.force == 'true' || inputs.publish != 'true' }}
+        APK_KEY_NAME: ${{ inputs.apk-key-name || format('{0}.rsa.pub', github.repository_owner) }}
+        APK_IMAGE: ${{ inputs.apk-image }}
       run: |
         if [[ -n "${SITE_FILES}" ]]; then
           mkdir -p "${RELEASE_PKG_INDEX_SITE}"
           cp -r "${SITE_FILES}/." "${RELEASE_PKG_INDEX_SITE}/"
         fi
         GPG_FINGERPRINT="${RELEASE_PKG_INDEX_FINGERPRINT}" PUBLIC_KEY="${RELEASE_PKG_INDEX_KEY}" \
+          APK_KEY="${RELEASE_PKG_INDEX_APK_KEY}" \
           "${GITHUB_ACTION_PATH}/scripts/build.sh" "${RELEASE_PKG_INDEX_SITE}" "${RELEASE_PKG_INDEX_APT}"
 
     - name: Smoke test
@@ -197,6 +216,8 @@ runs:
         PAGES_URL: ${{ inputs.pages-url }}
         DEB_IMAGES: ${{ inputs.smoke-test-deb-images }}
         RPM_IMAGES: ${{ inputs.smoke-test-rpm-images }}
+        APK_IMAGES: ${{ inputs.smoke-test-apk-images }}
+        APK_KEY_NAME: ${{ inputs.apk-key-name || format('{0}.rsa.pub', github.repository_owner) }}
         COMMAND: ${{ inputs.smoke-test-command }}
       run: |
         for id in ${CHANGED}; do

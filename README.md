@@ -1,14 +1,20 @@
 # release-pkg-index
 
-A GitHub Action that turns the `.deb` and `.rpm` assets of your GitHub releases into
-signed APT and RPM repositories, with every release installable, not only the newest.
+A GitHub Action that turns the `.deb`, `.rpm` and `.apk` assets of your GitHub releases
+into signed APT, RPM and apk repositories, with every release installable, not only the
+newest.
 
 Only the indices are published. The packages stay where they are, in the releases:
 
-- RPM: the repository metadata lives on GitHub Pages, and every package entry carries an
-  `xml:base` of its release download URL, so dnf downloads it from the release.
+- RPM: the repository metadata lives on GitHub Pages. Every package entry carries an
+  `xml:base` of `https://github.com/<owner>/` and the rest of its release download URL,
+  so dnf downloads it from the release. zypper ignores `xml:base`, gets a 404 on Pages and
+  takes the second `baseurl` of the `.repo` file, `https://github.com/<owner>/`, which
+  leads to the same URL.
 - APT: a flat repository whose `Filename:` entries point at the release assets on
   github.com. Where apt reads the index from depends on the [APT mode](#apt-modes).
+- apk (Alpine 3.23 and newer): an apk v3 index on Pages whose `pkgname-spec` is the
+  release download URL, see [apk](#apk).
 
 Nothing counts against the GitHub Pages size limits but a few kilobytes of metadata per
 release, and the repository works without a server of its own.
@@ -99,11 +105,38 @@ For each repository `<repo>` (the name without the owner):
 | --- | --- |
 | `apt/<repo>.sources` | deb822 sources file for apt, with the key inline |
 | `apt/<repo>/` | APT index (modes `mirror` and `pages-raw`), `mirrors.txt` (mode `mirror`), per-release cache |
-| `rpm/<repo>.repo` | repository file for dnf |
+| `rpm/<repo>.repo` | repository file for dnf and zypper |
 | `rpm/<repo>/repodata/` | RPM repository metadata |
 | `rpm/<repo>/releases/<tag>/` | per-release cache |
+| `apk/<repo>.list` | the line for `/etc/apk/repositories.d/` |
+| `apk/<repo>/<arch>/Packages.adb` | apk v3 index, with caches next to it |
+| `apk/<key name>` | the apk public key |
 | `state/<repo>.txt` | settings and release assets the indices were built from |
 | `gpg.asc` | the public key |
+
+## apk
+
+apk-tools 3 (Alpine 3.23 and newer) can read an index from one place and the packages from
+another: the index's `pkgname-spec` is a URL template with `${name}` and `${version}`.
+The action derives it from the assets, so the release tag and the file names must follow
+from the package name and version, for example tag `v${version}` and file
+`${name}_${version}_x86_64.apk` (GoReleaser's default). Packages that don't fit, and
+`noarch` packages, are left out with a warning. There is one index per architecture.
+
+```sh
+wget -O /etc/apk/keys/<owner>.rsa.pub https://<owner>.github.io/<name>/apk/<owner>.rsa.pub
+wget -O /etc/apk/repositories.d/<repo>.list https://<owner>.github.io/<name>/apk/<repo>.list
+apk add <package>
+```
+
+The `.list` line points at `.../apk/<repo>/${APK_ARCH}/Packages.adb`; apk fills in the
+architecture. apk v2 (Alpine 3.22 and older) can't use these repositories: its index
+has no place for a download URL.
+
+The indices are signed with an RSA key (`apk-private-key`), not the GPG key. Create one
+with `openssl genrsa -out key.rsa 4096`. The packages themselves need no trusted
+signature: the signed index pins their hashes. `apk mkndx` runs in an Alpine container
+(`apk-image`). Packages already in the previous index are not downloaded again.
 
 ## APT modes
 
@@ -147,7 +180,11 @@ The `.sources` files carry the key inline in `Signed-By:`, which needs apt 2.3 o
 | `site-files` | | Directory whose content is copied to the root of the site, for example an `index.html`. |
 | `smoke-test` | `true` | Installs every rebuilt repository's packages in containers. |
 | `smoke-test-deb-images` | `docker.io/library/debian:trixie` | Images for the APT test. Empty skips it. |
-| `smoke-test-rpm-images` | `registry.fedoraproject.org/fedora:43` | Images for the RPM test. Empty skips it. |
+| `smoke-test-rpm-images` | `registry.fedoraproject.org/fedora:43` | Images for the RPM test, with dnf or zypper (for example `docker.io/opensuse/leap:15.6`). Empty skips it. |
+| `smoke-test-apk-images` | `docker.io/library/alpine:3.23` | Images for the apk test. Empty skips it. |
+| `apk-private-key` | | RSA private key (PEM, no passphrase) that signs the apk indices. Needed when publishing a repository with `.apk` assets. |
+| `apk-key-name` | `<owner>.rsa.pub` | File name of the apk public key on the site. |
+| `apk-image` | `alpine:3.23` (pinned) | Image with apk-tools 3 that builds the apk indices. |
 | `smoke-test-command` | `"$PACKAGE" --version` | Command run after each install. Empty runs nothing. |
 | `token` | `${{ github.token }}` | For the API, the Pages branch and the APT releases. |
 
@@ -155,11 +192,13 @@ Outputs: `changed` (the repository names that were rebuilt) and `site` (the path
 built site).
 
 The action runs on Ubuntu runners; it installs `apt-utils`, `createrepo-c` and `rpm` if
-they are missing, and the smoke test needs Docker.
+they are missing. apk indices and the smoke test need Docker.
 
 ## Limits
 
-- zypper ignores `xml:base`, so openSUSE can't install from the RPM repositories.
+- zypper downloads every package after a 404 on Pages; that costs one request.
+- pacman can't work this way: a package's file name in the database can't contain a
+  path, so the packages would have to sit next to the database.
 - Packages of the same name, version and architecture in one release (for example amd64
   and amd64v2 builds) clash in an index; leave one out with `exclude-assets`.
 - Every run lists all releases through the API. The token's rate limit is plenty for a

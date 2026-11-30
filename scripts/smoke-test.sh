@@ -7,14 +7,18 @@
 #
 # A local server stands in for GitHub Pages and github.com: it serves <site> under
 # /pages/ and the APT index where the APT mode puts it, and redirects everything else to
-# github.com. So apt and dnf read the new indexes, signed with this run's key, and still
-# download the packages from the real release assets.
+# github.com. So apt, dnf and apk read the new indexes, signed with this run's key, and
+# still download the packages from the real release assets. (The download URLs of an apk
+# index are part of the signed index, so apk goes to github.com directly.)
 #
 # Environment: the variables of scripts/build.sh, and
 #   DEB_IMAGES  container images for the APT test, separated by whitespace
 #               (default docker.io/library/debian:trixie; empty skips it)
-#   RPM_IMAGES  container images for the RPM test
+#   RPM_IMAGES  container images for the RPM test, with dnf or zypper
 #               (default registry.fedoraproject.org/fedora:43; empty skips it)
+#   APK_IMAGES  container images with apk-tools 3 for the apk test
+#               (default docker.io/library/alpine:3.23; empty skips it)
+#   APK_KEY_NAME  file name of the apk public key on the site, apk/<name>
 #   COMMAND     shell command run after each install, with $PACKAGE set
 #               (default: "$PACKAGE" --version; empty runs nothing)
 #   DOCKER_ARGS more docker run arguments, separated by whitespace, for example to set a
@@ -36,6 +40,7 @@ pages_url="${PAGES_URL:-https://${owner,,}.github.io/${name}}"
 pages_url="${pages_url%/}"
 deb_images="${DEB_IMAGES-docker.io/library/debian:trixie}"
 rpm_images="${RPM_IMAGES-registry.fedoraproject.org/fedora:43}"
+apk_images="${APK_IMAGES-docker.io/library/alpine:3.23}"
 command="${COMMAND-\"\$PACKAGE\" --version}"
 read -ra docker_args <<<"${DOCKER_ARGS:-}"
 script_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -123,11 +128,32 @@ for path in glob.glob(sys.argv[1] + "/*primary.xml.gz"):
 EOF
   sort -u "${work}/rpm-versions" | sort -k1,1 -k2,2Vr >"${work}/versions"
   for image in ${rpm_images}; do
-    echo "::group::${id}: dnf in ${image}"
+    echo "::group::${id}: rpm in ${image}"
     docker run --rm --network host "${docker_args[@]}" \
       -v "${work}/${id}.repo:/etc/yum.repos.d/${id}.repo:ro" \
+      -v "${work}/${id}.repo:/etc/zypp/repos.d/${id}.repo:ro" \
       -v "${work}/versions:/versions:ro" \
-      -v "${script_dir}/smoke-test-dnf.sh:/smoke-test.sh:ro" \
+      -v "${script_dir}/smoke-test-rpm.sh:/smoke-test.sh:ro" \
+      -e COMMAND="${command}" \
+      "${image}" sh /smoke-test.sh
+    echo "::endgroup::"
+  done
+fi
+
+apk_arch="$(uname -m)"
+if [[ -n "${apk_images}" && -s "${site}/apk/${id}/${apk_arch}/Packages.adb" ]]; then
+  localize "${site}/apk/${id}.list" >"${work}/${id}.list"
+  # "<package> <version>" lines of this architecture's index, newest first.
+  awk 'NR == FNR { ids[$1] = 1; next } $1 in ids { print $2, $3 }' \
+    "${site}/apk/${id}/${apk_arch}/packages.txt" "${site}/apk/${id}/packages.txt" |
+    sort -u | sort -k1,1 -k2,2Vr >"${work}/versions"
+  for image in ${apk_images}; do
+    echo "::group::${id}: apk in ${image}"
+    docker run --rm --network host "${docker_args[@]}" \
+      -v "${work}/${id}.list:/etc/apk/repositories.d/${id}.list:ro" \
+      -v "${site}/apk/${APK_KEY_NAME:?APK_KEY_NAME is required}:/etc/apk/keys/${APK_KEY_NAME}:ro" \
+      -v "${work}/versions:/versions:ro" \
+      -v "${script_dir}/smoke-test-apk.sh:/smoke-test.sh:ro" \
       -e COMMAND="${command}" \
       "${image}" sh /smoke-test.sh
     echo "::endgroup::"

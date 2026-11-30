@@ -40,9 +40,12 @@ jobs:
           min-version: v1.28.0
           exclude-assets: _amd64v[0-9]+\.
           public-key-file: test/openvpn-auth-oauth2.asc
+          # openSUSE: zypper ignores xml:base and falls back to the second baseurl.
           smoke-test-rpm-images: >-
             registry.fedoraproject.org/fedora:43
             docker.io/rockylinux/rockylinux:9
+            docker.io/opensuse/leap:15.6
+            docker.io/opensuse/tumbleweed
 
       - name: Check the outputs
         env:
@@ -53,6 +56,38 @@ jobs:
           cat "${SITE}/apt/openvpn-auth-oauth2.sources" | head -n 3
           cat "${SITE}/rpm/openvpn-auth-oauth2.repo"
           test -s "${SITE}/rpm/openvpn-auth-oauth2/repodata/repomd.xml.asc"
+
+  # apk v3 against the .apk assets of GoReleaser's own releases. Only x86_64 and aarch64
+  # are indexed, to keep the downloads small.
+  apk:
+    name: action (apk)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: action
+        uses: ./
+        with:
+          repositories: goreleaser/goreleaser
+          min-version: v2.18.3
+          exclude-assets: ^(?!goreleaser_.*_(x86_64|aarch64)\.apk$)
+          smoke-test-deb-images: ""
+          smoke-test-rpm-images: ""
+          smoke-test-command: goreleaser --version
+
+      - name: Check the outputs
+        env:
+          SITE: ${{ steps.action.outputs.site }}
+        run: |
+          cat "${SITE}/apk/goreleaser.list"
+          cat "${SITE}/apk/goreleaser/x86_64/pkgname-spec"
+          test -s "${SITE}/apk/goreleaser/x86_64/Packages.adb"
+          test -s "${SITE}/apk/goreleaser/aarch64/Packages.adb"
+          test -s "${SITE}/apk/jkroepke.rsa.pub"
 
   # The action always publishes from this repository, whose owner is the one of
   # openvpn-auth-oauth2, so its apt URIs are relative to https://github.com/jkroepke/.

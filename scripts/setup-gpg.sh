@@ -10,8 +10,12 @@
 # key file then holds that key and PUBLIC_KEY_FILE, if set: dnf checks the RPM signatures
 # with the keys of gpgkey=, and the packages are signed with the real key.
 #
+# The apk indexes are signed with an RSA key instead: APK_PRIVATE_KEY when publishing,
+# a throwaway key otherwise. It goes to <GNUPGHOME>/apk.rsa; without a key the path is
+# empty.
+#
 # Environment: GNUPGHOME (required), PUBLISH, GPG_PRIVATE_KEY, GPG_PASSPHRASE,
-# GPG_FINGERPRINT, PUBLIC_KEY_FILE, GITHUB_ENV.
+# GPG_FINGERPRINT, PUBLIC_KEY_FILE, APK_PRIVATE_KEY, GITHUB_ENV.
 set -euo pipefail
 
 out="${1:?usage: scripts/setup-gpg.sh <public key out>}"
@@ -46,7 +50,22 @@ else
   fi
 fi
 
+apk_key="${GNUPGHOME}/apk.rsa"
+if [[ "${PUBLISH:-false}" == true ]]; then
+  if [[ -n "${APK_PRIVATE_KEY:-}" ]]; then
+    (umask 077 && printf '%s\n' "${APK_PRIVATE_KEY}" >"${apk_key}")
+  else
+    apk_key=""
+  fi
+else
+  (umask 077 && openssl genrsa -out "${apk_key}" 2048 2>/dev/null)
+fi
+
 echo "fingerprint=${fingerprint}"
+echo "apk-key=${apk_key}"
 if [[ -n "${GITHUB_ENV:-}" ]]; then
-  echo "RELEASE_PKG_INDEX_FINGERPRINT=${fingerprint}" >>"${GITHUB_ENV}"
+  {
+    echo "RELEASE_PKG_INDEX_FINGERPRINT=${fingerprint}"
+    echo "RELEASE_PKG_INDEX_APK_KEY=${apk_key}"
+  } >>"${GITHUB_ENV}"
 fi
