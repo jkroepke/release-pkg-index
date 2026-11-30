@@ -25,7 +25,7 @@ if [[ "${PUBLISH:-false}" == true ]]; then
     exit 1
   fi
   gpg --batch --pinentry-mode loopback --passphrase-fd 0 --import \
-    3<<<"${GPG_PRIVATE_KEY}" /dev/fd/3 <<<"${GPG_PASSPHRASE:-}"
+    /dev/fd/3 3<<<"${GPG_PRIVATE_KEY}" <<<"${GPG_PASSPHRASE:-}"
   if ! gpg --batch --list-secret-keys "${GPG_FINGERPRINT}" >/dev/null 2>&1; then
     echo "::error::gpg-private-key holds no secret key for ${GPG_FINGERPRINT}"
     exit 1

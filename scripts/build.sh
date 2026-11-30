@@ -75,11 +75,11 @@ work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 
 case "${apt_mode}" in
-  release-assets | pages-raw | mirror) ;;
-  *)
-    echo "::error::unknown apt mode ${apt_mode}, use release-assets, pages-raw or mirror"
-    exit 1
-    ;;
+release-assets | pages-raw | mirror) ;;
+*)
+  echo "::error::unknown apt mode ${apt_mode}, use release-assets, pages-raw or mirror"
+  exit 1
+  ;;
 esac
 
 curl_args=(--fail --silent --show-error --location --retry 5 --retry-all-errors)
@@ -148,17 +148,17 @@ apt_base() {
 apt_uri() {
   local id="$1" repo="$2"
   case "${apt_mode}" in
-    release-assets | pages-raw) apt_base "${repo}" ;;
-    mirror) echo "mirror+${pages_url}/apt/${id}/mirrors.txt" ;;
+  release-assets | pages-raw) apt_base "${repo}" ;;
+  mirror) echo "mirror+${pages_url}/apt/${id}/mirrors.txt" ;;
   esac
 }
 apt_suite() {
   local id="$1" repo="$2" base suite
   base="$(apt_base "${repo}")"
   case "${apt_mode}" in
-    release-assets) suite="${owner}/${name}/releases/download/${apt_release_prefix}${id}/" ;;
-    pages-raw) suite="${owner}/${name}/raw/${branch}/apt/${id}/" ;;
-    mirror) suite="./" ;;
+  release-assets) suite="${owner}/${name}/releases/download/${apt_release_prefix}${id}/" ;;
+  pages-raw) suite="${owner}/${name}/raw/${branch}/apt/${id}/" ;;
+  mirror) suite="./" ;;
   esac
   # Relative to the URI.
   echo "${suite#"${base#https://github.com/}"}"
@@ -215,9 +215,9 @@ apt_index() {
   local pages="${site}/apt/${id}"
   find "${pages}" -mindepth 1 -maxdepth 1 -type f -delete
   case "${apt_mode}" in
-    pages-raw | mirror)
-      cp "${dir}"/* "${pages}/"
-      ;;
+  pages-raw | mirror)
+    cp "${dir}"/* "${pages}/"
+    ;;
   esac
   if [[ "${apt_mode}" == mirror ]]; then
     printf '%s/apt/%s/\ttype:index\n%s\ttype:deb\n' "${pages_url}" "${id}" "${base}" \

@@ -3,7 +3,7 @@
 A GitHub Action that turns the `.deb` and `.rpm` assets of your GitHub releases into
 signed APT and RPM repositories, with every release installable, not only the newest.
 
-Only the indexes are published. The packages stay where they are, in the releases:
+Only the indices are published. The packages stay where they are, in the releases:
 
 - RPM: the repository metadata lives on GitHub Pages, and every package entry carries an
   `xml:base` of its release download URL, so dnf downloads it from the release.
@@ -82,9 +82,9 @@ no secrets of its own.
    requests) sign with a throwaway key instead, so they go through the same steps.
 3. Lists the releases of every repository and skips a repository whose `.deb` and `.rpm`
    assets did not change. For the others it downloads only the packages of releases it
-   has no metadata for yet, and builds and signs the indexes.
+   has no metadata for yet, and builds and signs the indices.
 4. Smoke test: installs the newest version a container can install and then the oldest
-   one, in Debian and Fedora by default, from the new indexes. A local server stands in
+   one, in Debian and Fedora by default, from the new indices. A local server stands in
    for GitHub Pages; the packages still come from the real release assets.
 5. With `publish: true`: uploads the APT index releases (mode `release-assets`), then
    pushes the Pages branch in one commit. If the upload fails, the state on the Pages
@@ -102,7 +102,7 @@ For each repository `<repo>` (the name without the owner):
 | `rpm/<repo>.repo` | repository file for dnf |
 | `rpm/<repo>/repodata/` | RPM repository metadata |
 | `rpm/<repo>/releases/<tag>/` | per-release cache |
-| `state/<repo>.txt` | settings and release assets the indexes were built from |
+| `state/<repo>.txt` | settings and release assets the indices were built from |
 | `gpg.asc` | the public key |
 
 ## APT modes
@@ -133,13 +133,13 @@ The `.sources` files carry the key inline in `Signed-By:`, which needs apt 2.3 o
 | `apt-release-prefix` | `apt-` | Tag prefix of the APT index releases (mode `release-assets`). |
 | `publish` | `false` | `true` publishes. Anything else builds and tests with a throwaway key. |
 | `force` | `false` | `true` rebuilds every index. Runs that do not publish always rebuild. |
-| `gpg-private-key` | | Armored private key that signs the indexes. Needed when publishing. |
+| `gpg-private-key` | | Armored private key that signs the indices. Needed when publishing. |
 | `gpg-passphrase` | | Its passphrase. |
 | `gpg-fingerprint` | | Fingerprint of the signing key. Needed when publishing. |
-| `public-key-file` | export of the signing key | Public key file published as `gpg.asc` and in the `.sources` files. It must hold the keys that sign the indexes and the RPMs. Runs that do not publish add it to the throwaway key, so dnf can check the RPM signatures. |
-| `tag-pattern` | `^v[0-9]+\.[0-9]+\.[0-9]+$` | jq regex the release tags must match. Drafts and pre-releases are always left out. |
+| `public-key-file` | export of the signing key | Public key file published as `gpg.asc` and in the `.sources` files. It must hold the keys that sign the indices and the RPMs. Runs that do not publish add it to the throwaway key, so dnf can check the RPM signatures. |
+| `tag-pattern` | `^v[0-9]+\.[0-9]+\.[0-9]+$` | jq regular expression the release tags must match. Drafts and prereleases are always left out. |
 | `min-version` | | Oldest tag to index, for example `v1.6.0`, compared with `sort -V`. |
-| `exclude-assets` | | jq regex; assets whose name matches stay out, for example `_amd64v[0-9]+\.` |
+| `exclude-assets` | | jq regular expression; assets whose name matches stay out, for example `_amd64v[0-9]+\.` |
 | `skip-unsigned-rpms` | `true` | Leaves unsigned RPMs out; the `.repo` files set `gpgcheck=1`. |
 | `rpm-priority` | | `priority=` of the `.repo` files, for example `10` to win over the distribution's packages. |
 | `pages-branch` | `gh-pages` | The branch GitHub Pages serves. |
@@ -175,5 +175,5 @@ jkroepke/openvpn-auth-oauth2, without publishing.
 
 - [ghr-pypi](https://pypi.org/project/ghr-pypi/) does the same for Python packages: a
   PyPI index for wheels in GitHub releases.
-- [Reprox](https://github.com/leoherzog/reprox) builds APT and RPM indexes from GitHub
+- [Reprox](https://github.com/leoherzog/reprox) builds APT and RPM indices from GitHub
   releases on request, as a Cloudflare Worker.

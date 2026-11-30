@@ -48,18 +48,18 @@ root="${work}/root"
 mkdir -p "${root}"
 ln -s "${site}" "${root}/pages"
 case "${apt_mode}" in
-  release-assets)
-    mkdir -p "${root}/${owner}/${name}/releases/download"
-    ln -s "${apt_out}/${id}" "${root}/${owner}/${name}/releases/download/${apt_release_prefix}${id}"
-    ;;
-  pages-raw)
-    # github.com redirects /raw/ to raw.githubusercontent.com, which serves the branch.
-    mkdir -p "${root}/${owner}/${name}/raw"
-    ln -s "${site}" "${root}/${owner}/${name}/raw/${branch}"
-    ;;
-  mirror)
-    mkdir -p "${root}/mirrors"
-    ;;
+release-assets)
+  mkdir -p "${root}/${owner}/${name}/releases/download"
+  ln -s "${apt_out}/${id}" "${root}/${owner}/${name}/releases/download/${apt_release_prefix}${id}"
+  ;;
+pages-raw)
+  # github.com redirects /raw/ to raw.githubusercontent.com, which serves the branch.
+  mkdir -p "${root}/${owner}/${name}/raw"
+  ln -s "${site}" "${root}/${owner}/${name}/raw/${branch}"
+  ;;
+mirror)
+  mkdir -p "${root}/mirrors"
+  ;;
 esac
 
 cat >"${work}/server.py" <<'EOF'
