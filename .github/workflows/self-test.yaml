@@ -39,6 +39,7 @@ jobs:
           # A few releases keep the run short. openvpn-auth-oauth2 itself needs v1.6.0.
           min-version: v1.28.0
           exclude-assets: _amd64v[0-9]+\.
+          create-index-page: true
           public-key-file: test/openvpn-auth-oauth2.asc
           # openSUSE: zypper ignores xml:base and falls back to the second baseurl.
           smoke-test-rpm-images: >-
@@ -56,6 +57,7 @@ jobs:
           cat "${SITE}/apt/openvpn-auth-oauth2.sources" | head -n 3
           cat "${SITE}/rpm/openvpn-auth-oauth2.repo"
           test -s "${SITE}/rpm/openvpn-auth-oauth2/repodata/repomd.xml.asc"
+          grep -q 'zypper addrepo' "${SITE}/index.html"
 
   # apk v3 against the .apk assets of GoReleaser's own releases. Only x86_64 and aarch64
   # are indexed, to keep the downloads small.

@@ -74,6 +74,12 @@ inputs:
   site-files:
     description: Directory in the workspace whose content is copied to the root of the Pages site, for example an index.html.
     default: ""
+  create-index-page:
+    description: >-
+      true writes an index.html with install instructions for every repository and the
+      formats it has, unless site-files brings its own index.html. It replaces whatever
+      index.html the Pages branch has.
+    default: "false"
   smoke-test:
     description: true installs the newest and the oldest version of every rebuilt repository from the new indexes, in containers.
     default: "true"
@@ -190,6 +196,7 @@ runs:
         SKIP_UNSIGNED_RPMS: ${{ inputs.skip-unsigned-rpms }}
         RPM_PRIORITY: ${{ inputs.rpm-priority }}
         SITE_FILES: ${{ inputs.site-files }}
+        CREATE_INDEX_PAGE: ${{ inputs.create-index-page }}
         # The throwaway key has no passphrase.
         GPG_PASSPHRASE: ${{ inputs.publish == 'true' && inputs.gpg-passphrase || '' }}
         GITHUB_TOKEN: ${{ inputs.token }}
@@ -204,6 +211,10 @@ runs:
         GPG_FINGERPRINT="${RELEASE_PKG_INDEX_FINGERPRINT}" PUBLIC_KEY="${RELEASE_PKG_INDEX_KEY}" \
           APK_KEY="${RELEASE_PKG_INDEX_APK_KEY}" \
           "${GITHUB_ACTION_PATH}/scripts/build.sh" "${RELEASE_PKG_INDEX_SITE}" "${RELEASE_PKG_INDEX_APT}"
+        if [[ "${CREATE_INDEX_PAGE}" == true && ! -f "${SITE_FILES:-/nonexistent}/index.html" ]]; then
+          GPG_FINGERPRINT="${RELEASE_PKG_INDEX_FINGERPRINT}" \
+            python3 -I "${GITHUB_ACTION_PATH}/scripts/index-page.py" "${RELEASE_PKG_INDEX_SITE}"
+        fi
 
     - name: Smoke test
       if: inputs.smoke-test == 'true' && steps.build.outputs.changed != ''

@@ -113,6 +113,7 @@ For each repository `<repo>` (the name without the owner):
 | `apk/<key name>` | the apk public key |
 | `state/<repo>.txt` | settings and release assets the indices were built from |
 | `gpg.asc` | the public key |
+| `index.html` | install instructions, with `create-index-page` |
 
 ## apk
 
@@ -178,6 +179,7 @@ The `.sources` files carry the key inline in `Signed-By:`, which needs apt 2.3 o
 | `pages-branch` | `gh-pages` | The branch GitHub Pages serves. |
 | `pages-url` | `https://<owner>.github.io/<name>` | URL of the Pages site, for a custom domain. |
 | `site-files` | | Directory whose content is copied to the root of the site, for example an `index.html`. |
+| `create-index-page` | `false` | `true` writes an `index.html` with install instructions for each repository and format, copy buttons, and the signing keys. A `site-files` `index.html` wins. |
 | `smoke-test` | `true` | Installs every rebuilt repository's packages in containers. |
 | `smoke-test-deb-images` | `docker.io/library/debian:trixie` | Images for the APT test. Empty skips it. |
 | `smoke-test-rpm-images` | `registry.fedoraproject.org/fedora:43` | Images for the RPM test, with dnf or zypper (for example `docker.io/opensuse/leap:15.6`). Empty skips it. |
