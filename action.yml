@@ -1,0 +1,225 @@
+name: Release package index
+description: >-
+  Signed APT and RPM repositories for the .deb and .rpm assets of GitHub releases. Only the
+  indexes are published; the packages stay in the releases.
+author: jkroepke
+branding:
+  icon: package
+  color: blue
+
+inputs:
+  repositories:
+    description: >-
+      The repositories whose releases to index, as owner/repo entries separated by
+      whitespace or newlines. Each one gets its own APT and RPM repository, named after
+      the repository name, so the names must be unique.
+    required: true
+  apt-mode:
+    description: >-
+      Where apt reads the index from. mirror: GitHub Pages, with apt's mirror+ method
+      fetching the .deb files from github.com. release-assets: the assets of a release
+      <apt-release-prefix><repo> of this repository. pages-raw: the Pages branch through
+      github.com/<owner>/<name>/raw/. See the README.
+    default: mirror
+  apt-release-prefix:
+    description: Tag prefix of the APT index releases in the apt mode release-assets.
+    default: apt-
+  publish:
+    description: >-
+      true pushes the Pages branch and uploads the APT index releases. Anything else builds
+      and tests with a throwaway key and publishes nothing, as for pull requests.
+    default: "false"
+  force:
+    description: >-
+      true rebuilds every index, also without new releases. Runs that do not publish
+      always rebuild.
+    default: "false"
+  gpg-private-key:
+    description: Armored private key that signs the indexes. Needed when publishing.
+    default: ""
+  gpg-passphrase:
+    description: Passphrase of gpg-private-key.
+    default: ""
+  gpg-fingerprint:
+    description: Fingerprint of the signing key in gpg-private-key. Needed when publishing.
+    default: ""
+  public-key-file:
+    description: >-
+      Armored public key file in the workspace, published as gpg.asc and embedded in the
+      .sources files. It must hold the key that signs the indexes and the keys that sign
+      the RPMs. Default when publishing: the export of gpg-fingerprint. In runs that do not
+      publish it is added to the throwaway key, so dnf can check the RPM signatures.
+    default: ""
+  tag-pattern:
+    description: Regular expression (jq) the release tags must match. Pre-releases and drafts are always left out.
+    default: ^v[0-9]+\.[0-9]+\.[0-9]+$
+  min-version:
+    description: Oldest release tag to index, for example v1.6.0 (compared with sort -V).
+    default: ""
+  exclude-assets:
+    description: Regular expression (jq); .deb and .rpm assets whose name matches stay out, for example _amd64v[0-9]+\.
+    default: ""
+  skip-unsigned-rpms:
+    description: true leaves unsigned RPMs out of the index; the .repo files set gpgcheck=1, which refuses them.
+    default: "true"
+  rpm-priority:
+    description: priority= of the .repo files, for example 10 to win over the distribution's packages. Empty leaves it out.
+    default: ""
+  pages-branch:
+    description: The branch GitHub Pages serves. It also keeps the state between runs.
+    default: gh-pages
+  pages-url:
+    description: URL of the Pages site. Default https://<owner>.github.io/<name>.
+    default: ""
+  site-files:
+    description: Directory in the workspace whose content is copied to the root of the Pages site, for example an index.html.
+    default: ""
+  smoke-test:
+    description: true installs the newest and the oldest version of every rebuilt repository from the new indexes, in containers.
+    default: "true"
+  smoke-test-deb-images:
+    description: Container images for the APT smoke test, separated by whitespace. Empty skips it.
+    default: docker.io/library/debian:trixie
+  smoke-test-rpm-images:
+    description: Container images for the RPM smoke test, separated by whitespace. Empty skips it.
+    default: registry.fedoraproject.org/fedora:43
+  smoke-test-command:
+    description: Shell command run in the container after each install, with $PACKAGE set to the package name. Empty runs nothing.
+    default: '"$PACKAGE" --version'
+  token:
+    description: >-
+      Token for the GitHub API, the Pages branch and the APT index releases. Publishing
+      needs contents: write on this repository.
+    default: ${{ github.token }}
+
+outputs:
+  changed:
+    description: The repository names whose indexes were rebuilt, separated by spaces.
+    value: ${{ steps.build.outputs.changed }}
+  site:
+    description: Path of the built Pages site.
+    value: ${{ steps.paths.outputs.site }}
+
+runs:
+  using: composite
+  steps:
+    - id: paths
+      shell: bash
+      run: |
+        base="${RUNNER_TEMP}/release-pkg-index"
+        rm -rf "${base}"
+        mkdir -p "${base}"
+        {
+          echo "RELEASE_PKG_INDEX_SITE=${base}/site"
+          echo "RELEASE_PKG_INDEX_APT=${base}/apt"
+          echo "RELEASE_PKG_INDEX_KEY=${base}/gpg.asc"
+        } >> "${GITHUB_ENV}"
+        echo "site=${base}/site" >> "${GITHUB_OUTPUT}"
+
+    - name: Install tools
+      shell: bash
+      run: |
+        missing=()
+        command -v apt-ftparchive >/dev/null || missing+=(apt-utils)
+        command -v createrepo_c >/dev/null || missing+=(createrepo-c)
+        command -v mergerepo_c >/dev/null || missing+=(createrepo-c)
+        command -v rpm >/dev/null || missing+=(rpm)
+        if (( ${#missing[@]} )); then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${missing[@]}"
+        fi
+
+    # The published site, with the state of the last run; empty before the first one.
+    - name: Check out the Pages branch
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        PAGES_BRANCH: ${{ inputs.pages-branch }}
+        SERVER: ${{ github.server_url }}
+        REPOSITORY: ${{ github.repository }}
+      run: |
+        url="${SERVER}/${REPOSITORY}.git"
+        auth=(-c "credential.helper=" -c "credential.helper=!f() { echo username=x-access-token; echo \"password=\${GH_TOKEN}\"; }; f")
+        if git "${auth[@]}" ls-remote --exit-code --heads "${url}" "${PAGES_BRANCH}" >/dev/null; then
+          git "${auth[@]}" clone --quiet --depth 1 --branch "${PAGES_BRANCH}" "${url}" "${RELEASE_PKG_INDEX_SITE}"
+        else
+          git init --quiet --initial-branch "${PAGES_BRANCH}" "${RELEASE_PKG_INDEX_SITE}"
+        fi
+
+    - name: Set up the signing key
+      shell: bash
+      env:
+        PUBLISH: ${{ inputs.publish }}
+        GNUPGHOME: ${{ runner.temp }}/release-pkg-index/gnupg
+        GPG_PRIVATE_KEY: ${{ inputs.gpg-private-key }}
+        GPG_PASSPHRASE: ${{ inputs.gpg-passphrase }}
+        GPG_FINGERPRINT: ${{ inputs.gpg-fingerprint }}
+        PUBLIC_KEY_FILE: ${{ inputs.public-key-file }}
+      run: |
+        "${GITHUB_ACTION_PATH}/scripts/setup-gpg.sh" "${RELEASE_PKG_INDEX_KEY}"
+
+    - name: Build indexes
+      id: build
+      shell: bash
+      env:
+        REPOSITORIES: ${{ inputs.repositories }}
+        GNUPGHOME: ${{ runner.temp }}/release-pkg-index/gnupg
+        APT_MODE: ${{ inputs.apt-mode }}
+        APT_RELEASE_PREFIX: ${{ inputs.apt-release-prefix }}
+        PAGES_BRANCH: ${{ inputs.pages-branch }}
+        PAGES_URL: ${{ inputs.pages-url }}
+        TAG_PATTERN: ${{ inputs.tag-pattern }}
+        MIN_VERSION: ${{ inputs.min-version }}
+        EXCLUDE_ASSETS: ${{ inputs.exclude-assets }}
+        SKIP_UNSIGNED_RPMS: ${{ inputs.skip-unsigned-rpms }}
+        RPM_PRIORITY: ${{ inputs.rpm-priority }}
+        SITE_FILES: ${{ inputs.site-files }}
+        # The throwaway key has no passphrase.
+        GPG_PASSPHRASE: ${{ inputs.publish == 'true' && inputs.gpg-passphrase || '' }}
+        GITHUB_TOKEN: ${{ inputs.token }}
+        FORCE: ${{ inputs.force == 'true' || inputs.publish != 'true' }}
+      run: |
+        if [[ -n "${SITE_FILES}" ]]; then
+          mkdir -p "${RELEASE_PKG_INDEX_SITE}"
+          cp -r "${SITE_FILES}/." "${RELEASE_PKG_INDEX_SITE}/"
+        fi
+        GPG_FINGERPRINT="${RELEASE_PKG_INDEX_FINGERPRINT}" PUBLIC_KEY="${RELEASE_PKG_INDEX_KEY}" \
+          "${GITHUB_ACTION_PATH}/scripts/build.sh" "${RELEASE_PKG_INDEX_SITE}" "${RELEASE_PKG_INDEX_APT}"
+
+    - name: Smoke test
+      if: inputs.smoke-test == 'true' && steps.build.outputs.changed != ''
+      shell: bash
+      env:
+        CHANGED: ${{ steps.build.outputs.changed }}
+        APT_MODE: ${{ inputs.apt-mode }}
+        APT_RELEASE_PREFIX: ${{ inputs.apt-release-prefix }}
+        PAGES_BRANCH: ${{ inputs.pages-branch }}
+        PAGES_URL: ${{ inputs.pages-url }}
+        DEB_IMAGES: ${{ inputs.smoke-test-deb-images }}
+        RPM_IMAGES: ${{ inputs.smoke-test-rpm-images }}
+        COMMAND: ${{ inputs.smoke-test-command }}
+      run: |
+        for id in ${CHANGED}; do
+          "${GITHUB_ACTION_PATH}/scripts/smoke-test.sh" "${RELEASE_PKG_INDEX_SITE}" "${RELEASE_PKG_INDEX_APT}" "${id}"
+        done
+
+    - name: Publish
+      if: inputs.publish == 'true'
+      shell: bash
+      env:
+        CHANGED: ${{ steps.build.outputs.changed }}
+        APT_MODE: ${{ inputs.apt-mode }}
+        APT_RELEASE_PREFIX: ${{ inputs.apt-release-prefix }}
+        PAGES_BRANCH: ${{ inputs.pages-branch }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        "${GITHUB_ACTION_PATH}/scripts/publish.sh" "${RELEASE_PKG_INDEX_SITE}" "${RELEASE_PKG_INDEX_APT}"
+
+    - name: Remove the signing key
+      if: always()
+      shell: bash
+      env:
+        GNUPGHOME: ${{ runner.temp }}/release-pkg-index/gnupg
+      run: |
+        gpgconf --kill gpg-agent || true
+        rm -rf "${GNUPGHOME}"

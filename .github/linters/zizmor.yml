@@ -1,0 +1,7 @@
+rules:
+  secrets-outside-env:
+    disable: true
+  # self-test.yaml tests the action of the checkout with uses: ./, the syntax every
+  # GitHub Actions version understands.
+  self-repository:
+    disable: true

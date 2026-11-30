@@ -1,0 +1,100 @@
+name: self-test
+
+# Runs the action from this checkout against jkroepke/openvpn-auth-oauth2 in every APT
+# mode: it builds the indexes of the newest releases with a throwaway key and installs the
+# newest and the oldest of them in Debian, Fedora and Rocky Linux. Nothing is published.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  self-test:
+    name: action (${{ matrix.apt-mode }})
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        apt-mode: [mirror, release-assets, pages-raw]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: action
+        uses: ./
+        with:
+          repositories: jkroepke/openvpn-auth-oauth2
+          apt-mode: ${{ matrix.apt-mode }}
+          # A few releases keep the run short. openvpn-auth-oauth2 itself needs v1.6.0.
+          min-version: v1.28.0
+          exclude-assets: _amd64v[0-9]+\.
+          public-key-file: test/openvpn-auth-oauth2.asc
+          smoke-test-rpm-images: >-
+            registry.fedoraproject.org/fedora:43
+            docker.io/rockylinux/rockylinux:9
+
+      - name: Check the outputs
+        env:
+          CHANGED: ${{ steps.action.outputs.changed }}
+          SITE: ${{ steps.action.outputs.site }}
+        run: |
+          test "${CHANGED}" = openvpn-auth-oauth2
+          cat "${SITE}/apt/openvpn-auth-oauth2.sources" | head -n 3
+          cat "${SITE}/rpm/openvpn-auth-oauth2.repo"
+          test -s "${SITE}/rpm/openvpn-auth-oauth2/repodata/repomd.xml.asc"
+
+  # The action always publishes from this repository, whose owner is the one of
+  # openvpn-auth-oauth2, so its apt URIs are relative to https://github.com/jkroepke/.
+  # This job runs the scripts as if another owner published the indexes, which makes them
+  # relative to https://github.com/.
+  other-owner:
+    name: scripts (other owner, ${{ matrix.apt-mode }})
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        apt-mode: [mirror, release-assets]
+    env:
+      APT_MODE: ${{ matrix.apt-mode }}
+      REPOSITORIES: jkroepke/openvpn-auth-oauth2
+      MIN_VERSION: v1.28.0
+      EXCLUDE_ASSETS: _amd64v[0-9]+\.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils createrepo-c rpm
+
+      - name: Build and test
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PUBLIC_KEY_FILE: test/openvpn-auth-oauth2.asc
+        run: |
+          export GNUPGHOME="${RUNNER_TEMP}/gnupg"
+          # GITHUB_* variables can't be set with env:, only per command.
+          export GITHUB_REPOSITORY=example/packages
+          fingerprint="$(scripts/setup-gpg.sh "${RUNNER_TEMP}/gpg.asc" | sed -n 's/^fingerprint=//p')"
+          mkdir site
+          GPG_FINGERPRINT="${fingerprint}" PUBLIC_KEY="${RUNNER_TEMP}/gpg.asc" scripts/build.sh site apt
+          head -n 3 site/apt/openvpn-auth-oauth2.sources
+          grep -q '^URIs: \(mirror+https://example.github.io/packages/.*\|https://github.com/\)$' \
+            site/apt/openvpn-auth-oauth2.sources
+          grep -q '^Filename: jkroepke/openvpn-auth-oauth2/releases/download/' apt/openvpn-auth-oauth2/Packages
+          scripts/smoke-test.sh site apt openvpn-auth-oauth2
