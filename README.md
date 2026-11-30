@@ -118,7 +118,7 @@ For each repository `<repo>` (the name without the owner):
 
 apk-tools 3 (Alpine 3.23 and newer) can read an index from one place and the packages from
 another: the index's `pkgname-spec` is a URL template with `${name}` and `${version}`.
-The action derives it from the assets, so the release tag and the file names must follow
+The action derives it from the assets, so the release tag and the filenames must follow
 from the package name and version, for example tag `v${version}` and file
 `${name}_${version}_x86_64.apk` (GoReleaser's default). Packages that don't fit, and
 `noarch` packages, are left out with a warning. There is one index per architecture.
@@ -183,7 +183,7 @@ The `.sources` files carry the key inline in `Signed-By:`, which needs apt 2.3 o
 | `smoke-test-rpm-images` | `registry.fedoraproject.org/fedora:43` | Images for the RPM test, with dnf or zypper (for example `docker.io/opensuse/leap:15.6`). Empty skips it. |
 | `smoke-test-apk-images` | `docker.io/library/alpine:3.23` | Images for the apk test. Empty skips it. |
 | `apk-private-key` | | RSA private key (PEM, no passphrase) that signs the apk indices. Needed when publishing a repository with `.apk` assets. |
-| `apk-key-name` | `<owner>.rsa.pub` | File name of the apk public key on the site. |
+| `apk-key-name` | `<owner>.rsa.pub` | Filename of the apk public key on the site. |
 | `apk-image` | `alpine:3.23` (pinned) | Image with apk-tools 3 that builds the apk indices. |
 | `smoke-test-command` | `"$PACKAGE" --version` | Command run after each install. Empty runs nothing. |
 | `token` | `${{ github.token }}` | For the API, the Pages branch and the APT releases. |
@@ -197,7 +197,7 @@ they are missing. apk indices and the smoke test need Docker.
 ## Limits
 
 - zypper downloads every package after a 404 on Pages; that costs one request.
-- pacman can't work this way: a package's file name in the database can't contain a
+- pacman can't work this way: a package's filename in the database can't contain a
   path, so the packages would have to sit next to the database.
 - Packages of the same name, version and architecture in one release (for example amd64
   and amd64v2 builds) clash in an index; leave one out with `exclude-assets`.
