@@ -87,15 +87,20 @@ own.
 name: packages
 
 on:
-  # Started by the release workflow with `gh workflow run` once a release is published:
-  # a release created with GITHUB_TOKEN starts no workflows.
+  # A release published in this repository. A release created with GITHUB_TOKEN (for
+  # example by GoReleaser in another workflow) starts no workflows: then create it with a
+  # GitHub App or personal access token, or start this workflow from the release workflow
+  # with `gh workflow run`, or call it there as a reusable workflow (workflow_call).
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       force:
         description: Rebuild every index, also without new releases
         type: boolean
         default: false
-  # A safety net for a missed dispatch; a run without changes ends early.
+  # A safety net for a missed release event, and for the releases of other repositories;
+  # a run without changes ends early.
   schedule:
     - cron: "17 4 * * *"
   pull_request:
