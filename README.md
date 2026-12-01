@@ -247,10 +247,13 @@ smoke test need Docker.
 - GitHub Pages lets clients cache every file for 10 minutes. apt and dnf fetch the
   index files by their hash, and the files of the last three builds stay, so a new
   `InRelease` or `repomd.xml` never meets an old file it lists. Only `repomd.xml` and
-  `repomd.xml.asc` are two files: dnf can see a new one with an old signature for up to
-  10 minutes after a publish and skip the repository until its cache expires. The `.repo`
-  files set `skip_if_unavailable=1`, so dnf 4 (RHEL 9) skips only this repository instead
-  of failing for all of them.
+  `repomd.xml.asc` are two files. dnf asks caches for fresh copies of both
+  (`Cache-Control: no-cache`), so it only meets a mismatched pair in the seconds of a
+  deploy. zypper doesn't: behind a caching proxy it can get a new `repomd.xml` with an
+  old signature for up to 10 minutes and skips the repository until then. The `.repo`
+  files set `skip_if_unavailable=1`, so dnf 4 (RHEL 9) also skips only this repository
+  instead of failing for all of them. RPM has no inline-signed `repomd.xml`, and dnf and
+  zypper reject a `repomd.xml.asc` that holds signatures of the old and the new file.
 - Every run lists all releases through the API. The token's rate limit is plenty for a
   few hundred releases.
 
