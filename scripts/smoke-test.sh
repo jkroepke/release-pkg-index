@@ -23,7 +23,7 @@
 #   DOCKER_ARGS more docker run arguments, separated by whitespace, for example to set a
 #               proxy (optional)
 set -euo pipefail
-shopt -s nullglob
+shopt -s nullglob inherit_errexit
 
 usage="usage: scripts/smoke-test.sh <site> <id>"
 site="$(realpath "${1:?${usage}}")"
@@ -39,11 +39,10 @@ apk_images="${APK_IMAGES-docker.io/library/alpine:3.23}"
 command="${COMMAND-\"\$PACKAGE\" --version}"
 read -ra docker_args <<<"${DOCKER_ARGS:-}"
 script_dir="$(cd "$(dirname "$0")" && pwd)"
-port="${SMOKE_TEST_PORT:-8780}"
+port="${SMOKE_TEST_PORT:-0}"
 work="$(mktemp -d)"
 trap 'kill "${server}" 2>/dev/null || true; rm -rf "${work}"' EXIT
 
-local_url="http://127.0.0.1:${port}"
 root="${work}/root"
 mkdir -p "${root}/mirrors"
 ln -s "${site}" "${root}/pages"
@@ -59,14 +58,39 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return None
         return super().send_head()
 os.chdir(sys.argv[1])
-http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[2])), Handler).serve_forever()
+server = http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[2])), Handler)
+# Port 0 picks a free port; the caller reads it from this file.
+with open(sys.argv[3] + ".tmp", "w") as f:
+    f.write(str(server.server_address[1]))
+os.rename(sys.argv[3] + ".tmp", sys.argv[3])
+server.serve_forever()
 EOF
-python3 -I "${work}/server.py" "${root}" "${port}" 2>/dev/null &
+python3 -I "${work}/server.py" "${root}" "${port}" "${work}/port" &
 server=$!
 for _ in $(seq 50); do
-  curl --silent --output /dev/null "${local_url}/pages/gpg.asc" && break
+  [[ ! -s "${work}/port" ]] || break
   sleep 0.1
 done
+if [[ ! -s "${work}/port" ]]; then
+  echo "::error::the local server for the smoke test did not start"
+  exit 1
+fi
+local_url="http://127.0.0.1:$(cat "${work}/port")"
+if ! curl --silent --fail --output /dev/null "${local_url}/pages/gpg.asc"; then
+  echo "::error::the local server for the smoke test does not serve ${site}"
+  exit 1
+fi
+
+# The containers run the runner's architecture: only its packages and the
+# architecture-independent ones are installable.
+rpm_arch="$(uname -m)"
+case "${rpm_arch}" in
+x86_64) deb_arch=amd64 ;;
+aarch64) deb_arch=arm64 ;;
+armv7l) deb_arch=armhf ;;
+ppc64le) deb_arch=ppc64el ;;
+*) deb_arch="${rpm_arch}" ;;
+esac
 
 # The published files, pointed at the local server.
 localize() {
@@ -77,8 +101,11 @@ if [[ -n "${deb_images}" && -s "${site}/apt/${id}/Packages" ]]; then
   localize "${site}/apt/${id}/mirrors.txt" >"${root}/mirrors/${id}.txt"
   sed "s#^URIs: .*#URIs: mirror+${local_url}/mirrors/${id}.txt#" "${site}/apt/${id}.sources" \
     >"${work}/${id}.sources"
-  # "<package> <version>" lines, newest first.
-  awk '$1 == "Package:" { p = $2 } $1 == "Version:" { print p, $2 }' "${site}/apt/${id}/Packages" |
+  # "<package> <version>" lines of this architecture, newest first.
+  awk -v arch="${deb_arch}" '
+    $1 == "Package:" { p = $2 } $1 == "Version:" { v = $2 } $1 == "Architecture:" { a = $2 }
+    /^$/ { if (a == arch || a == "all") print p, v; p = v = a = "" }
+    END { if (a == arch || a == "all") print p, v }' "${site}/apt/${id}/Packages" |
     sort -u | sort -k1,1 -k2,2Vr >"${work}/versions"
   for image in ${deb_images}; do
     echo "::group::${id}: apt in ${image}"
@@ -94,12 +121,14 @@ fi
 
 if [[ -n "${rpm_images}" && -s "${site}/rpm/${id}/repodata/repomd.xml" ]]; then
   localize "${site}/rpm/${id}.repo" >"${work}/${id}.repo"
-  # "<package> <version>-<release>" lines, newest first; rpm versions carry no epoch here.
-  python3 -I - "${site}/rpm/${id}/repodata" >"${work}/rpm-versions" <<'EOF'
+  # "<package> <version>-<release>" lines of this architecture, newest first; rpm versions carry no epoch here.
+  python3 -I - "${site}/rpm/${id}/repodata" "${rpm_arch}" >"${work}/rpm-versions" <<'EOF'
 import glob, gzip, sys, xml.etree.ElementTree as ET
 ns = {"c": "http://linux.duke.edu/metadata/common"}
 for path in glob.glob(sys.argv[1] + "/*primary.xml.gz"):
     for pkg in ET.parse(gzip.open(path)).getroot().findall("c:package", ns):
+        if pkg.find("c:arch", ns).text not in (sys.argv[2], "noarch"):
+            continue
         v = pkg.find("c:version", ns)
         print(pkg.find("c:name", ns).text, v.get("ver") + "-" + v.get("rel"))
 EOF
@@ -117,7 +146,7 @@ EOF
   done
 fi
 
-apk_arch="$(uname -m)"
+apk_arch="${rpm_arch}"
 if [[ -n "${apk_images}" && -s "${site}/apk/${id}/${apk_arch}/Packages.adb" ]]; then
   localize "${site}/apk/${id}.list" >"${work}/${id}.list"
   # "<package> <version>" lines of this architecture's index, newest first.

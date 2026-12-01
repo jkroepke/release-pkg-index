@@ -9,6 +9,7 @@
 #   GH_TOKEN           token with contents: write on GITHUB_REPOSITORY
 #   GITHUB_SHA, GITHUB_SERVER_URL  set by GitHub Actions
 set -euo pipefail
+shopt -s inherit_errexit
 
 usage="usage: scripts/publish.sh <site>"
 site="$(realpath "${1:?${usage}}")"

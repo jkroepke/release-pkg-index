@@ -132,6 +132,12 @@ runs:
         command -v createrepo_c >/dev/null || missing+=(createrepo-c)
         command -v mergerepo_c >/dev/null || missing+=(createrepo-c)
         command -v rpm >/dev/null || missing+=(rpm)
+        command -v jq >/dev/null || missing+=(jq)
+        command -v xz >/dev/null || missing+=(xz-utils)
+        command -v gpg >/dev/null || missing+=(gnupg)
+        command -v python3 >/dev/null || missing+=(python3)
+        command -v curl >/dev/null || missing+=(curl)
+        command -v git >/dev/null || missing+=(git)
         if (( ${#missing[@]} )); then
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "${missing[@]}"
@@ -148,11 +154,17 @@ runs:
       run: |
         url="${SERVER}/${REPOSITORY}.git"
         auth=(-c "credential.helper=" -c "credential.helper=!f() { echo username=x-access-token; echo \"password=\${GH_TOKEN}\"; }; f")
-        if git "${auth[@]}" ls-remote --exit-code --heads "${url}" "${PAGES_BRANCH}" >/dev/null; then
-          git "${auth[@]}" clone --quiet --depth 1 --branch "${PAGES_BRANCH}" "${url}" "${RELEASE_PKG_INDEX_SITE}"
-        else
-          git init --quiet --initial-branch "${PAGES_BRANCH}" "${RELEASE_PKG_INDEX_SITE}"
-        fi
+        # Exit code 2: no such branch yet. Anything else (authentication, network) fails.
+        status=0
+        git "${auth[@]}" ls-remote --exit-code --heads "${url}" "${PAGES_BRANCH}" >/dev/null || status=$?
+        case "${status}" in
+        0) git "${auth[@]}" clone --quiet --depth 1 --branch "${PAGES_BRANCH}" "${url}" "${RELEASE_PKG_INDEX_SITE}" ;;
+        2) git init --quiet --initial-branch "${PAGES_BRANCH}" "${RELEASE_PKG_INDEX_SITE}" ;;
+        *)
+          echo "::error::can't read the branch ${PAGES_BRANCH} of ${REPOSITORY}"
+          exit 1
+          ;;
+        esac
 
     - name: Set up the signing key
       shell: bash
@@ -185,12 +197,29 @@ runs:
         GPG_PASSPHRASE: ${{ inputs.publish == 'true' && inputs.gpg-passphrase || '' }}
         GITHUB_TOKEN: ${{ inputs.token }}
         FORCE: ${{ inputs.force == 'true' || inputs.publish != 'true' }}
+        REFRESH: ${{ inputs.force == 'true' }}
         APK_KEY_NAME: ${{ inputs.apk-key-name || format('{0}.rsa.pub', github.repository_owner) }}
         APK_IMAGE: ${{ inputs.apk-image }}
       run: |
+        site="${RELEASE_PKG_INDEX_SITE}"
+        # The files site-files added last time; the ones that are gone leave the site.
+        mkdir -p "${site}/state"
+        if [[ -f "${site}/state/site-files.list" ]]; then
+          while IFS= read -r file; do
+            [[ -n "${file}" && "${file}" != *..* ]] || continue
+            [[ -n "${SITE_FILES}" && -e "${SITE_FILES}/${file}" ]] || rm -f -- "${site:?}/${file}"
+          done <"${site}/state/site-files.list"
+        fi
+        : >"${site}/state/site-files.list"
         if [[ -n "${SITE_FILES}" ]]; then
-          mkdir -p "${RELEASE_PKG_INDEX_SITE}"
-          cp -r "${SITE_FILES}/." "${RELEASE_PKG_INDEX_SITE}/"
+          for reserved in .git apt rpm apk state gpg.asc; do
+            if [[ -e "${SITE_FILES}/${reserved}" ]]; then
+              echo "::error::site-files must not contain ${reserved}, the action writes it"
+              exit 1
+            fi
+          done
+          cp -r "${SITE_FILES}/." "${site}/"
+          (cd "${SITE_FILES}" && find . -type f -printf '%P\n' | sort) >"${site}/state/site-files.list"
         fi
         GPG_FINGERPRINT="${RELEASE_PKG_INDEX_FINGERPRINT}" PUBLIC_KEY="${RELEASE_PKG_INDEX_KEY}" \
           APK_KEY="${RELEASE_PKG_INDEX_APK_KEY}" \

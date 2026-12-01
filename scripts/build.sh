@@ -18,9 +18,11 @@
 #   apk/<id>/<arch>/Packages.adb, apk/<id>.list, apk/<key name>  see scripts/apk-index.sh
 #   state/<id>.txt              the settings and release assets the indexes were built
 #                               from
-# A run only downloads the packages of releases it has no metadata for yet and skips a
-# repository whose release assets did not change. A re-uploaded asset gets a new ID and
-# so triggers a rebuild.
+# A run skips a repository whose release assets and settings did not change. It only
+# downloads the packages of releases it has no metadata for yet: each release's cache
+# carries a key of its asset IDs and the settings that shape it, so a re-uploaded asset
+# (new ID), an asset added later or a changed filter rebuilds that release. A repository
+# that left REPOSITORIES, or a format a repository no longer has, leaves the site.
 #
 # Every APT index is a flat repository whose Filename points at github.com:
 # [<owner>/]<repo>/releases/download/<tag>/<file>.deb, see apt_base. apt can't take a
@@ -46,8 +48,10 @@
 #   GITHUB_API_URL      default https://api.github.com
 #   APK_KEY, APK_KEY_NAME, APK_IMAGE  for the apk indexes, see scripts/apk-index.sh
 #   FORCE               true rebuilds every repository even if its releases did not change
+#   REFRESH             true also drops the per-release caches and downloads every package
 set -euo pipefail
-shopt -s nullglob
+# A failure inside $(...) is fatal too, for example a failed API request in releases.
+shopt -s nullglob inherit_errexit
 
 usage="usage: scripts/build.sh <site>"
 site="$(realpath "${1:?${usage}}")"
@@ -71,7 +75,9 @@ trap 'rm -rf "${work}"' EXIT
 curl_args=(--fail --silent --show-error --location --retry 5 --retry-all-errors)
 api_args=(-H "Accept: application/vnd.github+json")
 if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-  api_args+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+  # From a file in the private work directory, so the token is not in curl's arguments.
+  (umask 077 && printf 'Authorization: Bearer %s\n' "${GITHUB_TOKEN}" >"${work}/auth-header")
+  api_args+=(-H "@${work}/auth-header")
 fi
 
 sign() {
@@ -90,7 +96,7 @@ releases() {
   while :; do
     out="$(curl "${curl_args[@]}" "${api_args[@]}" \
       "${api_url}/repos/${repo}/releases?per_page=100&page=${page}")"
-    [[ "$(jq length <<<"${out}")" != 0 ]] || break
+    [[ "$(jq length <<<"${out}")" -gt 0 ]] || break
     jq -r --arg tags "${tag_pattern}" --arg exclude "${exclude_assets}" '
       .[] | select(.draft == false and .prerelease == false and (.tag_name | test($tags)))
       | .tag_name as $tag | .assets[]
@@ -105,6 +111,25 @@ releases() {
       echo "${tag} ${rest}"
     fi
   done
+}
+
+# The cache key of one release in one format: the settings that shape its metadata and
+# the IDs of its assets with that extension. A new ID means the asset was uploaded again.
+cache_key() {
+  local tag="$1" ext="$2" assets="$3" extra="$4"
+  echo "${extra}"
+  awk -v tag="${tag}" -v ext="${ext}" '$1 == tag && $2 ~ ("\\." ext "$") { print $2, $4 }' <<<"${assets}"
+}
+
+# Whether the cache with the key file <file> holds <key>. Warns when it was built from
+# other assets of the same release, which happens when an asset was uploaded again (or
+# added later), or a setting changed.
+cache_valid() {
+  local file="$1" key="$2" id="$3" tag="$4" ext="$5"
+  [[ -f "${file}" ]] || return 1
+  [[ "$(cat "${file}")" != "${key}" ]] || return 0
+  echo "::warning::${id} ${tag}: the .${ext} assets or settings changed since the last build, indexing the release again"
+  return 1
 }
 
 # Downloads the assets of one release with the given extension into a directory.
@@ -132,26 +157,34 @@ apt_base() {
 
 apt_index() {
   local id="$1" repo="$2" tags="$3" assets="$4"
-  local tag cached cache="${site}/apt/${id}/releases" dir="${site}/apt/${id}" archs base
+  local tag cached key cache="${site}/apt/${id}/releases" dir="${site}/apt/${id}" archs base
   base="$(apt_base "${repo}")"
+  if [[ "${REFRESH:-false}" == true ]]; then
+    rm -rf "${cache}"
+  fi
   mkdir -p "${cache}"
   # The index files of the last build, and of an earlier layout, go.
   find "${dir}" -mindepth 1 -maxdepth 1 -type f -delete
   for tag in ${tags}; do
     cached="${cache}/${tag}.Packages"
-    [[ ! -s "${cached}" ]] || continue
+    key="$(cache_key "${tag}" deb "${assets}" "base=${base}")"
+    if [[ -s "${cached}" ]] && cache_valid "${cache}/${tag}.key" "${key}" "${id}" "${tag}" deb; then
+      continue
+    fi
+    rm -f "${cache}/${tag}.key"
     download "${tag}" deb "${work}/deb/${tag}" "${assets}"
     # Run in the parent directory, the stanzas get Filename: <tag>/<file>.deb.
     (cd "${work}/deb" && apt-ftparchive packages "${tag}") |
       sed "s#^Filename: #Filename: ${repo#"${base#https://github.com/}"}/releases/download/#" \
         >"${work}/Packages"
     mv "${work}/Packages" "${cached}"
+    printf '%s\n' "${key}" >"${cache}/${tag}.key"
     rm -rf "${work}/deb/${tag}"
   done
   # Releases that are gone upstream leave the index.
   for cached in "${cache}"/*.Packages; do
     tag="$(basename "${cached}" .Packages)"
-    grep -qxF "${tag}" <<<"${tags}" || rm -f "${cached}"
+    grep -qxF "${tag}" <<<"${tags}" || rm -f "${cached}" "${cache}/${tag}.key"
   done
   # apt-ftparchive ends every stanza with an empty line.
   for tag in ${tags}; do
@@ -191,23 +224,31 @@ EOF
 
 rpm_repo() {
   local id="$1" repo="$2" tags="$3" assets="$4"
-  local tag meta rpm dir="${site}/rpm/${id}" base
+  local tag meta key rpm sigs dir="${site}/rpm/${id}" base
   base="$(apt_base "${repo}")"
-  # The per-release metadata of an earlier layout (xml:base of the release, no relative
-  # path) can't be reused.
-  if [[ "$(cat "${dir}/releases/.layout" 2>/dev/null)" != "${rpm_layout} ${base}" ]]; then
+  if [[ "${REFRESH:-false}" == true ]]; then
     rm -rf "${dir}/releases"
   fi
+  # Caches of the layout before the cache keys.
+  rm -f "${dir}/releases/.layout"
   mkdir -p "${dir}/releases"
-  echo "${rpm_layout} ${base}" >"${dir}/releases/.layout"
   for tag in ${tags}; do
     meta="${dir}/releases/${tag}"
-    [[ ! -s "${meta}/repodata/repomd.xml" ]] || continue
+    # The layout: xml:base and the relative location of each package.
+    key="$(cache_key "${tag}" rpm "${assets}" "layout=${rpm_layout} base=${base} unsigned=${skip_unsigned_rpms}")"
+    if [[ -s "${meta}/repodata/repomd.xml" ]] && cache_valid "${meta}/.key" "${key}" "${id}" "${tag}" rpm; then
+      continue
+    fi
+    rm -rf "${meta}"
     download "${tag}" rpm "${work}/rpm/${tag}" "${assets}"
     if [[ "${skip_unsigned_rpms}" == true ]]; then
       for rpm in "${work}/rpm/${tag}"/*.rpm; do
-        if [[ "$(rpm -qp --nosignature --qf '%{RSAHEADER:pgpsig}' "${rpm}")" == "(none)" ]]; then
-          echo "${id}: ${rpm##*/} is not signed, skipping it"
+        # RSA signatures are in RSAHEADER, EdDSA, ECDSA and DSA ones in DSAHEADER; SIGPGP
+        # and SIGGPG hold the header and payload signatures of older rpm versions.
+        sigs="$(rpm -qp --nosignature \
+          --qf '%{RSAHEADER:pgpsig}\n%{DSAHEADER:pgpsig}\n%{SIGPGP:pgpsig}\n%{SIGGPG:pgpsig}\n' "${rpm}")"
+        if ! grep -qvxF '(none)' <<<"${sigs}"; then
+          echo "::warning::${id} ${tag}: ${rpm##*/} is not signed, leaving it out (skip-unsigned-rpms)"
           rm -f "${rpm}"
         fi
       done
@@ -220,6 +261,7 @@ rpm_repo() {
       --baseurl "${base}" \
       --location-prefix "${repo#"${base#https://github.com/}"}/releases/download/${tag}/" \
       --outputdir "${meta}" "${work}/rpm/${tag}"
+    printf '%s\n' "${key}" >"${meta}/.key"
     rm -rf "${work}/rpm/${tag}"
   done
   for meta in "${dir}/releases"/*/; do
@@ -276,6 +318,15 @@ if [[ -n "${APK_KEY:-}" ]]; then
   settings+=" apk-key=$(sha256sum "${APK_KEY}" | cut -d' ' -f1) apk-key-name=${APK_KEY_NAME:-}"
 fi
 
+# Repositories that left REPOSITORIES leave the site.
+for state in "${site}/state"/*.txt; do
+  id="$(basename "${state}" .txt)"
+  grep -qxF "${id}" <<<"${ids}" && continue
+  echo "${id}: no longer in the repositories, removing its indices"
+  rm -rf "${site}/apt/${id}" "${site}/apt/${id}.sources" "${site}/rpm/${id}" "${site}/rpm/${id}.repo" \
+    "${site}/apk/${id}" "${site}/apk/${id}.list" "${state}"
+done
+
 changed=()
 for repo in ${repositories}; do
   if [[ ! "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
@@ -297,7 +348,17 @@ for repo in ${repositories}; do
     echo "${id}: unchanged"
     continue
   fi
-  echo "${id}: building indexes for $(wc -w <<<"${deb_tags}") releases with .deb," \
+  # A format the repository no longer has leaves the site.
+  if [[ -z "${deb_tags}" ]]; then
+    rm -rf "${site}/apt/${id}" "${site}/apt/${id}.sources"
+  fi
+  if [[ -z "${rpm_tags}" ]]; then
+    rm -rf "${site}/rpm/${id}" "${site}/rpm/${id}.repo"
+  fi
+  if [[ -z "${apk_tags}" ]]; then
+    rm -rf "${site}/apk/${id}" "${site}/apk/${id}.list"
+  fi
+  echo "${id}: building indices for $(wc -w <<<"${deb_tags}") releases with .deb," \
     "$(wc -w <<<"${rpm_tags}") with .rpm, $(wc -w <<<"${apk_tags}") with .apk"
   if [[ -n "${deb_tags}" ]]; then
     apt_index "${id}" "${repo}" "${deb_tags}" "${assets}"

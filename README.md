@@ -35,10 +35,32 @@ on:
 
 permissions: {}
 
+# Two runs at once would both push the Pages branch, and the second push fails.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}
+  cancel-in-progress: false
+
 jobs:
-  package-repos:
+  # Pull requests build and test with a throwaway key and a read-only token.
+  test:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-26.04
-    environment: ${{ github.event_name != 'pull_request' && 'Publish' || '' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: jkroepke/release-pkg-index@<sha> # v1
+        with:
+          repositories: jkroepke/openvpn-auth-oauth2
+          public-key-file: packaging/gpg.asc
+
+  publish:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
+    environment: Publish
     permissions:
       contents: write # the gh-pages branch
     steps:
@@ -49,8 +71,8 @@ jobs:
       - uses: jkroepke/release-pkg-index@<sha> # v1
         with:
           repositories: jkroepke/openvpn-auth-oauth2
-          publish: ${{ github.event_name != 'pull_request' }}
-          force: ${{ inputs.force || false }}
+          publish: true
+          force: ${{ inputs.force }}
           gpg-private-key: ${{ secrets.GPG_KEY }}
           gpg-passphrase: ${{ secrets.NFPM_PASSPHRASE }}
           gpg-fingerprint: 1F34F95B4F30BC5B06E0D7CC3F619F17002790D8
@@ -58,6 +80,10 @@ jobs:
 ```
 
 Turn on GitHub Pages for the `gh-pages` branch once the first run created it.
+
+Protect the `gh-pages` branch with a ruleset that only the publishing workflow can push
+through. The cached per-release metadata on that branch goes into the next signed index
+unchecked, so whoever can push to it can get a package entry of their choice signed.
 
 Several repositories in one place, for example community builds of several tools:
 
@@ -85,9 +111,11 @@ no secrets of its own.
 1. Checks out the Pages branch, which also holds the state of the last run.
 2. Imports the signing key into a GNUPGHOME of its own. Runs that do not publish (pull
    requests) sign with a throwaway key instead, so they go through the same steps.
-3. Lists the releases of every repository and skips a repository whose `.deb` and `.rpm`
-   assets did not change. For the others it downloads only the packages of releases it
-   has no metadata for yet, and builds and signs the indices.
+3. Lists the releases of every repository and skips a repository whose assets and
+   settings did not change. For the others it downloads only the packages of releases it
+   has no metadata for yet, or whose assets changed (a new asset ID, an asset added
+   later, a changed filter; with a warning), and builds and signs the indices.
+   Repositories that left `repositories` leave the site.
 4. Smoke test: installs the newest version a container can install and then the oldest
    one, in Debian and Fedora by default, from the new indices. A local server stands in
    for GitHub Pages; the packages still come from the real release assets.
@@ -109,6 +137,7 @@ For each repository `<repo>` (the name without the owner):
 | `apk/<repo>/<arch>/Packages.adb` | apk v3 index, with caches next to it |
 | `apk/<key name>` | the apk public key |
 | `state/<repo>.txt` | settings and release assets the indices were built from |
+| `state/site-files.list` | the files `site-files` added, so the ones removed there leave the site |
 | `gpg.asc` | the public key |
 | `index.html` | install instructions, with `create-index-page` |
 
@@ -157,7 +186,7 @@ The `.sources` files carry the key inline in `Signed-By:`, which needs apt 2.3 o
 | --- | --- | --- |
 | `repositories` | (required) | `owner/repo` entries, separated by whitespace or newlines. The repository names must be unique. |
 | `publish` | `false` | `true` publishes. Anything else builds and tests with a throwaway key. |
-| `force` | `false` | `true` rebuilds every index. Runs that do not publish always rebuild. |
+| `force` | `false` | `true` rebuilds every index and drops the per-release caches, so every package is downloaded again. Runs that do not publish always rebuild, from the caches. |
 | `gpg-private-key` | | Armored private key that signs the indices. Needed when publishing. |
 | `gpg-passphrase` | | Its passphrase. |
 | `gpg-fingerprint` | | Fingerprint of the signing key. Needed when publishing. |
@@ -184,8 +213,9 @@ The `.sources` files carry the key inline in `Signed-By:`, which needs apt 2.3 o
 Outputs: `changed` (the repository names that were rebuilt) and `site` (the path of the
 built site).
 
-The action runs on Ubuntu runners; it installs `apt-utils`, `createrepo-c` and `rpm` if
-they are missing. apk indices and the smoke test need Docker.
+The action runs on Ubuntu runners; it installs `apt-utils`, `createrepo-c`, `rpm`, `jq`,
+`xz-utils`, `gnupg`, `python3`, `curl` and `git` if they are missing. apk indices and the
+smoke test need Docker.
 
 ## Limits
 
@@ -194,6 +224,9 @@ they are missing. apk indices and the smoke test need Docker.
   path, so the packages would have to sit next to the database.
 - Packages of the same name, version and architecture in one release (for example amd64
   and amd64v2 builds) clash in an index; leave one out with `exclude-assets`.
+- apt reads `InRelease` and `Packages` as separate files from Pages, which caches them
+  for 10 minutes. Right after a publish apt can see a new `InRelease` with an old
+  `Packages` and report a hash mismatch until the cache expires.
 - Every run lists all releases through the API. The token's rate limit is plenty for a
   few hundred releases.
 

@@ -30,7 +30,7 @@
 #   GITHUB_SERVER_URL  default https://github.com
 #   FORCE              true rebuilds the indexes from scratch
 set -euo pipefail
-shopt -s nullglob
+shopt -s nullglob inherit_errexit
 
 usage="usage: scripts/apk-index.sh <site> <id> <owner/repo> <assets file>"
 site="$(realpath "${1:?${usage}}")"

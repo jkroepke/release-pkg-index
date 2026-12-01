@@ -17,6 +17,7 @@
 # Environment: GNUPGHOME (required), PUBLISH, GPG_PRIVATE_KEY, GPG_PASSPHRASE,
 # GPG_FINGERPRINT, PUBLIC_KEY_FILE, APK_PRIVATE_KEY, GITHUB_ENV.
 set -euo pipefail
+shopt -s inherit_errexit
 
 out="${1:?usage: scripts/setup-gpg.sh <public key out>}"
 : "${GNUPGHOME:?GNUPGHOME is required}"
