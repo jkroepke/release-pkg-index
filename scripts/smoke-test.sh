@@ -6,7 +6,9 @@
 #   scripts/smoke-test.sh <site> <id>
 #
 # A local server stands in for GitHub Pages and github.com: it serves <site> under
-# /pages/ and redirects everything else to github.com. So apt, dnf and apk read the new indexes, signed with this run's key, and
+# /pages/, answers 404 for anything else there as Pages does (zypper relies on that to
+# move on to the next baseurl), and redirects every other path to github.com. So apt,
+# dnf, zypper and apk read the new indices, signed with this run's key, and
 # still download the packages from the real release assets. (The download URLs of an apk
 # index are part of the signed index, so apk goes to github.com directly.)
 #
@@ -57,6 +59,9 @@ import http.server, os, sys
 class Handler(http.server.SimpleHTTPRequestHandler):
     def send_head(self):
         if not os.path.exists(self.translate_path(self.path)):
+            if self.path.startswith("/pages/"):
+                self.send_error(404)
+                return None
             self.send_response(302)
             self.send_header("Location", "https://github.com" + self.path)
             self.end_headers()
@@ -125,7 +130,9 @@ if [[ -n "${deb_images}" && -s "${site}/apt/${id}/Packages" ]]; then
 fi
 
 if [[ -n "${rpm_images}" && -s "${site}/rpm/${id}/repodata/repomd.xml" ]]; then
-  localize "${site}/rpm/${id}.repo" >"${work}/${id}.repo"
+  # Only Pages is local: the second baseurl stays https://github.com/<owner>/, where
+  # zypper goes after the 404 on Pages, as it does with the published .repo.
+  sed "s#${pages_url}/#${local_url}/pages/#g" "${site}/rpm/${id}.repo" >"${work}/${id}.repo"
   # "<package> <version>-<release>" lines of this architecture, newest first; rpm versions carry no epoch here.
   python3 -I - "${site}/rpm/${id}/repodata" "${rpm_arch}" >"${work}/rpm-versions" <<'EOF'
 import glob, gzip, sys, xml.etree.ElementTree as ET

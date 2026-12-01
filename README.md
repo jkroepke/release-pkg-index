@@ -31,6 +31,9 @@ on:
         description: Rebuild every index, also without new releases
         type: boolean
         default: false
+  # A safety net for a missed dispatch; a run without changes ends early.
+  schedule:
+    - cron: "17 4 * * *"
   pull_request:
 
 permissions: {}
