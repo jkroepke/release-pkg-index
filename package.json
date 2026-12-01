@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "description": "Release tooling of the release-pkg-index action; the action itself needs no Node.js.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "devDependencies": {
     "semantic-release": "25.0.9"
   }

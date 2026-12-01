@@ -460,4 +460,4 @@ and is skipped otherwise: it is the one check the branch ruleset requires.
 
 ## License
 
-MIT. See [LICENSE](LICENSE) for more details.
+Apache License 2.0. See [LICENSE](LICENSE) for more details.
