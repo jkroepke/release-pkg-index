@@ -224,7 +224,7 @@ smoke test need Docker.
 ## Security
 
 - The packages are not copied, but their hashes are in the signed indices, so a release
-  asset replaced later fails to install until the next run indices it again (with a
+  asset replaced later fails to install until the next run picks it up again (with a
   warning).
 - The Pages branch is an input to the signature: the per-release metadata cached there
   goes into the next signed index unchecked. Whoever can push to it can get a package
