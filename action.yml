@@ -169,6 +169,10 @@ runs:
         command -v curl >/dev/null || missing+=(curl)
         command -v git >/dev/null || missing+=(git)
         command -v zstd >/dev/null || missing+=(zstd)
+        command -v openssl >/dev/null || missing+=(openssl)
+        if ! command -v docker >/dev/null; then
+          echo "::warning::docker is missing: the smoke test and the apk indices need it"
+        fi
         if (( ${#missing[@]} )); then
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "${missing[@]}"
@@ -259,7 +263,7 @@ runs:
           (cd "${SITE_FILES}" && find . -type f -printf '%P\n' | sort) >"${site}/state/site-files.list"
         fi
         GPG_FINGERPRINT="${RELEASE_PKG_INDEX_FINGERPRINT}" PUBLIC_KEY="${RELEASE_PKG_INDEX_KEY}" \
-          APK_KEY="${RELEASE_PKG_INDEX_APK_KEY}" \
+          APK_KEY="${RELEASE_PKG_INDEX_APK_KEY}" APK_KEY_GIVEN="${RELEASE_PKG_INDEX_APK_KEY_GIVEN}" \
           "${GITHUB_ACTION_PATH}/scripts/build.sh" "${RELEASE_PKG_INDEX_SITE}"
         if [[ "${CREATE_INDEX_PAGE}" == true && ! -f "${SITE_FILES:-/nonexistent}/index.html" ]]; then
           GPG_FINGERPRINT="${RELEASE_PKG_INDEX_FINGERPRINT}" \

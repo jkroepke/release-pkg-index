@@ -37,9 +37,11 @@ jobs:
           create-index-page: true
           public-key-file: test/openvpn-auth-oauth2.asc
           # openSUSE: zypper ignores xml:base and falls back to the second baseurl.
+          # Amazon Linux 2027: dnf5 with rpm 6.
           smoke-test-rpm-images: >-
             registry.fedoraproject.org/fedora:43
             docker.io/rockylinux/rockylinux:9
+            docker.io/library/amazonlinux:2027
             docker.io/opensuse/leap:15.6
             docker.io/opensuse/tumbleweed
 

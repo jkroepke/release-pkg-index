@@ -28,7 +28,7 @@
 #   APK_IMAGE          container image with apk-tools 3
 #   PAGES_URL          URL of the Pages site (required)
 #   GITHUB_SERVER_URL  default https://github.com
-#   FORCE              true rebuilds the indexes from scratch
+#   REFRESH            true builds the indexes without reusing the previous ones
 set -euo pipefail
 shopt -s nullglob inherit_errexit
 
@@ -94,7 +94,7 @@ for arch in ${archs}; do
   mkdir -p "${out}"
   # The previous index only helps if its template is the same.
   reuse=false
-  if [[ "${FORCE:-false}" != true && -s "${out}/Packages.adb" && -f "${out}/pkgname-spec" ]] &&
+  if [[ "${REFRESH:-false}" != true && -s "${out}/Packages.adb" && -f "${out}/pkgname-spec" ]] &&
     [[ "$(cat "${out}/pkgname-spec")" == "${spec}" ]]; then
     reuse=true
     cp "${out}/Packages.adb" "${work}/ndx/previous.adb"

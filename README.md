@@ -86,7 +86,9 @@ jobs:
 Turn on GitHub Pages for the `gh-pages` branch once the first run created it, and
 protect it, see [Security](#security).
 
-Several repositories in one place, for example community builds of several tools:
+Several repositories in one place, for example community builds of several tools. The
+`publish` job of the example above becomes this; the `test` job takes the same
+`repositories`, `rpm-priority` and `site-files`, without `publish` and the secrets:
 
 ```yaml
       - uses: jkroepke/release-pkg-index@<sha> # v1
@@ -97,7 +99,8 @@ Several repositories in one place, for example community builds of several tools
             podman-container-tools-community/podman
           rpm-priority: "10"
           site-files: packaging/site
-          publish: ${{ github.event_name != 'pull_request' }}
+          publish: true
+          force: ${{ inputs.force }}
           gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
           gpg-passphrase: ${{ secrets.GPG_PASSPHRASE }}
           gpg-fingerprint: 59E1335F8162F5DFFE1D4DA97243E2C2DA6280BC

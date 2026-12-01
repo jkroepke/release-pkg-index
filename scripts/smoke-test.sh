@@ -165,7 +165,9 @@ if [[ -n "${rpm_images}" && -s "${site}/rpm/${id}/repodata/repomd.xml" ]]; then
 fi
 
 apk_arch="${rpm_arch}"
-if [[ -n "${apk_images}" && -s "${site}/apk/${id}/${apk_arch}/Packages.adb" ]]; then
+if [[ -n "${apk_images}" && -d "${site}/apk/${id}" && ! -s "${site}/apk/${id}/${apk_arch}/Packages.adb" ]]; then
+  echo "::warning::${id}: the apk index has no ${apk_arch} packages, skipping the apk smoke test"
+elif [[ -n "${apk_images}" && -d "${site}/apk/${id}" ]]; then
   localize "${site}/apk/${id}.list" >"${work}/${id}.list"
   # "<package> <version>" lines of this architecture's index, newest first.
   awk 'NR == FNR { ids[$1] = 1; next } $1 in ids { print $2, $3 }' \

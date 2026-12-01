@@ -12,7 +12,8 @@
 #
 # The apk indexes are signed with an RSA key instead: APK_PRIVATE_KEY when publishing,
 # a throwaway key otherwise. It goes to <GNUPGHOME>/apk.rsa; without a key the path is
-# empty.
+# empty. apk-key-given says whether APK_PRIVATE_KEY was set, so a test run can warn that
+# publishing would fail.
 #
 # Environment: GNUPGHOME (required), PUBLISH, GPG_PRIVATE_KEY, GPG_PASSPHRASE,
 # GPG_FINGERPRINT, PUBLIC_KEY_FILE, APK_PRIVATE_KEY, GITHUB_ENV.
@@ -52,6 +53,7 @@ else
 fi
 
 apk_key="${GNUPGHOME}/apk.rsa"
+apk_key_given="$([[ -n "${APK_PRIVATE_KEY:-}" ]] && echo true || echo false)"
 if [[ "${PUBLISH:-false}" == true ]]; then
   if [[ -n "${APK_PRIVATE_KEY:-}" ]]; then
     (umask 077 && printf '%s\n' "${APK_PRIVATE_KEY}" >"${apk_key}")
@@ -64,9 +66,11 @@ fi
 
 echo "fingerprint=${fingerprint}"
 echo "apk-key=${apk_key}"
+echo "apk-key-given=${apk_key_given}"
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   {
     echo "RELEASE_PKG_INDEX_FINGERPRINT=${fingerprint}"
     echo "RELEASE_PKG_INDEX_APK_KEY=${apk_key}"
+    echo "RELEASE_PKG_INDEX_APK_KEY_GIVEN=${apk_key_given}"
   } >>"${GITHUB_ENV}"
 fi

@@ -57,7 +57,8 @@ shopt -s nullglob inherit_errexit
 
 usage="usage: scripts/build.sh <site>"
 site="$(realpath "${1:?${usage}}")"
-repositories="${REPOSITORIES:?REPOSITORIES is required}"
+# Split on whitespace without globbing: with nullglob a stray * or ? would drop an entry.
+read -r -d '' -a repositories <<<"${REPOSITORIES:?REPOSITORIES is required}" || true
 repository="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 owner="${repository%%/*}"
 name="${repository#*/}"
@@ -110,7 +111,7 @@ releases() {
     jq -r --arg tags "${tag_pattern}" --arg exclude "${exclude_assets}" '
       .[] | select(.draft == false and .prerelease == false and (.tag_name | test($tags)))
       | .tag_name as $tag | .assets[]
-      | select(.name | test("\\.(deb|rpm|apk)$"))
+      | select(.state == "uploaded" and (.name | test("\\.(deb|rpm|apk)$")))
       | select($exclude == "" or (.name | test($exclude) | not))
       | "\($tag) \(.name) \(.browser_download_url) \(.id) \(.size)"' <<<"${out}"
     page=$((page + 1))
@@ -123,11 +124,16 @@ releases() {
   done
 }
 
+# The version of what this script writes. Raising it rebuilds every site and drops the
+# per-release caches on the next run, for a change to the indices that existing sites
+# need.
+format=1
+
 # The cache key of one release in one format: the settings that shape its metadata and
 # the IDs of its assets with that extension. A new ID means the asset was uploaded again.
 cache_key() {
   local tag="$1" ext="$2" assets="$3" extra="$4"
-  echo "${extra}"
+  echo "format=${format} ${extra}"
   awk -v tag="${tag}" -v ext="${ext}" '$1 == tag && $2 ~ ("\\." ext "$") { print $2, $4 }' <<<"${assets}"
 }
 
@@ -146,9 +152,11 @@ cache_valid() {
 download() {
   local tag="$1" ext="$2" dir="$3" assets="$4"
   mkdir -p "${dir}"
-  awk -v tag="${tag}" -v ext="${ext}" '$1 == tag && $2 ~ ("\\." ext "$") { print $3 }' <<<"${assets}" |
-    while read -r url; do
-      if ! curl "${curl_args[@]}" -o "${dir}/${url##*/}" "${url}"; then
+  # The file takes the asset name: the URL can carry it percent-encoded (a + as %2B), and
+  # the name is what ends up in Filename and the RPM location.
+  awk -v tag="${tag}" -v ext="${ext}" '$1 == tag && $2 ~ ("\\." ext "$") { print $2, $3 }' <<<"${assets}" |
+    while read -r name url; do
+      if ! curl "${curl_args[@]}" -o "${dir}/${name}" "${url}"; then
         echo "::error::can't download ${url}"
         exit 1
       fi
@@ -269,7 +277,7 @@ EOF
 
 rpm_repo() {
   local id="$1" repo="$2" tags="$3" assets="$4"
-  local tag meta key rpm sigs file dir="${site}/rpm/${id}" base
+  local tag meta key rpm status file dir="${site}/rpm/${id}" base
   base="$(apt_base "${repo}")"
   if [[ "${REFRESH:-false}" == true ]]; then
     rm -rf "${dir}/releases"
@@ -288,11 +296,11 @@ rpm_repo() {
     download "${tag}" rpm "${work}/rpm/${tag}" "${assets}"
     if [[ "${skip_unsigned_rpms}" == true ]]; then
       for rpm in "${work}/rpm/${tag}"/*.rpm; do
-        # RSA signatures are in RSAHEADER, EdDSA, ECDSA and DSA ones in DSAHEADER; SIGPGP
-        # and SIGGPG hold the header and payload signatures of older rpm versions.
-        sigs="$(rpm -qp --nosignature \
-          --qf '%{RSAHEADER:pgpsig}\n%{DSAHEADER:pgpsig}\n%{SIGPGP:pgpsig}\n%{SIGGPG:pgpsig}\n' "${rpm}")"
-        if ! grep -qvxF '(none)' <<<"${sigs}"; then
+        status=0
+        python3 -I "${script_dir}/rpm-signed.py" "${rpm}" || status=$?
+        if [[ "${status}" -gt 1 ]]; then
+          exit 1
+        elif [[ "${status}" -eq 1 ]]; then
           echo "::warning::${id} ${tag}: ${rpm##*/} is not signed, leaving it out (skip-unsigned-rpms)"
           rm -f "${rpm}"
         fi
@@ -357,7 +365,7 @@ rpm_layout=2
 
 # Repository names become directory names and tags; two owners with the same repository
 # name would share them.
-ids="$(for repo in ${repositories}; do echo "${repo#*/}"; done)"
+ids="$(for repo in "${repositories[@]}"; do echo "${repo#*/}"; done)"
 if [[ -n "$(sort <<<"${ids}" | uniq -d)" ]]; then
   echo "::error::repository names must be unique: $(sort <<<"${ids}" | uniq -d | xargs)"
   exit 1
@@ -367,7 +375,7 @@ mkdir -p "${site}/state"
 cp "${public_key}" "${site}/gpg.asc"
 
 # A change of a setting that ends up in the indexes rebuilds them.
-settings="# apt=mirror pages=${pages_url}"
+settings="# format=${format} apt=mirror pages=${pages_url}"
 settings+=" tags=${tag_pattern} min=${min_version} exclude=${exclude_assets}"
 settings+=" unsigned=${skip_unsigned_rpms} priority=${rpm_priority}"
 settings+=" key=$(sha256sum "${public_key}" | cut -d' ' -f1) rpm-layout=${rpm_layout}"
@@ -385,7 +393,7 @@ for state in "${site}/state"/*.txt; do
 done
 
 changed=()
-for repo in ${repositories}; do
+for repo in "${repositories[@]}"; do
   if [[ ! "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
     echo "::error::${repo} is not an owner/repo entry"
     exit 1
@@ -427,6 +435,9 @@ for repo in ${repositories}; do
     if [[ -z "${APK_KEY:-}" ]]; then
       echo "::error::${repo} has .apk assets: set apk-private-key, or leave them out with exclude-assets"
       exit 1
+    fi
+    if [[ "${APK_KEY_GIVEN:-true}" != true ]]; then
+      echo "::warning::${repo} has .apk assets and apk-private-key is not set: this run signs with a throwaway key, publishing needs apk-private-key (or exclude-assets)"
     fi
     awk '$2 ~ /\.apk$/' <<<"${assets}" >"${work}/apk-assets.txt"
     PAGES_URL="${pages_url}" "${script_dir}/apk-index.sh" "${site}" "${id}" "${repo}" "${work}/apk-assets.txt"
