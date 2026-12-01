@@ -43,7 +43,7 @@ jobs:
           head = commit["sha"]
           call(f"{api}/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": head})
           mutation = "mutation ($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }"
-          for mb in (10, 20, 30, 40, 50, 60, 75, 90):
+          for mb in (30, 32, 34, 36, 38, 38, 40, 40):
               # Random bytes: incompressible. Several 5 MB files, as an index would be.
               raw = os.urandom(mb * 1024 * 1024 * 3 // 4)
               files = [{"path": f"f{mb}-{i}", "contents": base64.b64encode(raw[o:o + 5 * 1024 * 1024]).decode()}
@@ -55,7 +55,7 @@ jobs:
               ok = status == 200 and isinstance(out, dict) and not out.get("errors")
               print(f"request {size / 1e6:.1f} MB: HTTP {status}, {'ok' if ok else out if isinstance(out, str) else out.get('errors')}, {took:.0f}s", flush=True)
               if not ok:
-                  break
+                  continue
               head = out["data"]["createCommitOnBranch"]["commit"]["oid"]
 
       - name: Delete the branch
