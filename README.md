@@ -35,9 +35,10 @@ on:
 
 permissions: {}
 
-# Two runs at once would both push the Pages branch, and the second push fails.
+# Two publishing runs at once would both push the Pages branch, and the second push
+# fails: every run that publishes shares one group. Each pull request gets its own.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
   cancel-in-progress: false
 
 jobs:
@@ -79,11 +80,8 @@ jobs:
           public-key-file: packaging/gpg.asc
 ```
 
-Turn on GitHub Pages for the `gh-pages` branch once the first run created it.
-
-Protect the `gh-pages` branch with a ruleset that only the publishing workflow can push
-through. The cached per-release metadata on that branch goes into the next signed index
-unchecked, so whoever can push to it can get a package entry of their choice signed.
+Turn on GitHub Pages for the `gh-pages` branch once the first run created it, and
+protect it, see [Security](#security).
 
 Several repositories in one place, for example community builds of several tools:
 
@@ -124,14 +122,15 @@ no secrets of its own.
 
 ### Layout of the Pages site
 
-For each repository `<repo>` (the name without the owner):
+Everything is under `site-path` (the root of the branch by default). For each repository
+`<repo>` (the name without the owner):
 
 | Path | Content |
 | --- | --- |
 | `apt/<repo>.sources` | deb822 sources file for apt, with the key inline |
-| `apt/<repo>/` | APT index, `mirrors.txt`, per-release cache |
+| `apt/<repo>/` | APT index, `by-hash/` (the index files of the last three builds), `mirrors.txt`, per-release cache |
 | `rpm/<repo>.repo` | repository file for dnf and zypper |
-| `rpm/<repo>/repodata/` | RPM repository metadata |
+| `rpm/<repo>/repodata/` | RPM repository metadata, with the files of the last three builds |
 | `rpm/<repo>/releases/<tag>/` | per-release cache |
 | `apk/<repo>.list` | the line for `/etc/apk/repositories.d/` |
 | `apk/<repo>/<arch>/Packages.adb` | apk v3 index, with caches next to it |
@@ -174,6 +173,10 @@ method: `apt/<repo>/mirrors.txt` lists Pages as `type:index` and github.com as
 `type:deb`, and apt reads the index from Pages and the packages from the releases.
 Tested with apt 2.0 (Ubuntu 20.04) and newer.
 
+The `Release` file sets `Acquire-By-Hash: yes`, which flat repositories support too: apt
+fetches `Packages.xz` as `by-hash/SHA512/<hash>`, a file that never changes, so a cached
+old `Packages` can't meet a new `InRelease`.
+
 The `type:deb` URI is `https://github.com/<owner>/` when the packaged repository has the
 owner of the publishing repository, and `https://github.com/` otherwise.
 
@@ -197,8 +200,9 @@ The `.sources` files carry the key inline in `Signed-By:`, which needs apt 2.3 o
 | `skip-unsigned-rpms` | `true` | Leaves unsigned RPMs out; the `.repo` files set `gpgcheck=1`. |
 | `rpm-priority` | | `priority=` of the `.repo` files, for example `10` to win over the distribution's packages. |
 | `pages-branch` | `gh-pages` | The branch GitHub Pages serves. |
-| `pages-url` | `https://<owner>.github.io/<name>` | URL of the Pages site, for a custom domain. |
-| `site-files` | | Directory whose content is copied to the root of the site, for example an `index.html`. |
+| `pages-url` | `https://<owner>.github.io/<name>` | URL of the Pages site, for a custom domain. For the repository `<owner>.github.io` the default is `https://<owner>.github.io`. `site-path` is added to the default. |
+| `site-path` | | Directory on the Pages branch that the action owns, for example `packages`, when the branch serves other content too. Empty: the whole branch, and the action writes a `.nojekyll` file. With a `site-path` it leaves Jekyll alone; Jekyll copies these files unchanged. |
+| `site-files` | | Directory whose content is copied to `site-path`, for example an `index.html`. |
 | `create-index-page` | `false` | `true` writes an `index.html` with install instructions for each repository and format, copy buttons, and the signing keys. A `site-files` `index.html` wins. |
 | `smoke-test` | `true` | Installs every rebuilt repository's packages in containers. |
 | `smoke-test-deb-images` | `docker.io/library/debian:trixie` | Images for the APT test. Empty skips it. |
@@ -217,6 +221,19 @@ The action runs on Ubuntu runners; it installs `apt-utils`, `createrepo-c`, `rpm
 `xz-utils`, `gnupg`, `python3`, `curl` and `git` if they are missing. apk indices and the
 smoke test need Docker.
 
+## Security
+
+- The packages are not copied, but their hashes are in the signed indices, so a release
+  asset replaced later fails to install until the next run indexes it again (with a
+  warning).
+- The Pages branch is an input to the signature: the per-release metadata cached there
+  goes into the next signed index unchecked. Whoever can push to it can get a package
+  entry of their choice signed. Protect it with a ruleset that only the publishing
+  workflow can push through, and keep pull request runs on a read-only token, as in the
+  [example](#usage).
+- Keep the signing key in an environment (`Publish` in the example) that only the
+  default branch can use.
+
 ## Limits
 
 - zypper downloads every package after a 404 on Pages; that costs one request.
@@ -224,9 +241,11 @@ smoke test need Docker.
   path, so the packages would have to sit next to the database.
 - Packages of the same name, version and architecture in one release (for example amd64
   and amd64v2 builds) clash in an index; leave one out with `exclude-assets`.
-- apt reads `InRelease` and `Packages` as separate files from Pages, which caches them
-  for 10 minutes. Right after a publish apt can see a new `InRelease` with an old
-  `Packages` and report a hash mismatch until the cache expires.
+- GitHub Pages lets clients cache every file for 10 minutes. apt and dnf fetch the
+  index files by their hash, and the files of the last three builds stay, so a new
+  `InRelease` or `repomd.xml` never meets an old file it lists. Only `repomd.xml` and
+  `repomd.xml.asc` are two files: dnf can see a new one with an old signature for up to
+  10 minutes after a publish and refuse the repository until its cache expires.
 - Every run lists all releases through the API. The token's rate limit is plenty for a
   few hundred releases.
 

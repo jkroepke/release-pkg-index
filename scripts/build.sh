@@ -13,6 +13,7 @@
 #   apt/<id>/releases/<tag>.Packages  the APT stanzas of one release (cache)
 #   apt/<id>/Packages, ...      the APT index (Packages, Packages.xz, Release, InRelease,
 #                               Release.gpg)
+#   apt/<id>/by-hash/SHA512/    Packages and Packages.xz by hash, of the last builds
 #   apt/<id>/mirrors.txt        the mirror list for apt's mirror+ method
 #   apt/<id>.sources, rpm/<id>.repo, gpg.asc
 #   apk/<id>/<arch>/Packages.adb, apk/<id>.list, apk/<key name>  see scripts/apk-index.sh
@@ -33,7 +34,8 @@
 # Environment:
 #   REPOSITORIES        owner/repo entries, separated by whitespace (required)
 #   GITHUB_REPOSITORY   the repository that publishes the indexes, owner/name (required)
-#   PAGES_URL           URL of the Pages site (default https://<owner>.github.io/<name>)
+#   PAGES_URL           URL of the Pages site (default https://<owner>.github.io/<name>,
+#                       https://<owner>.github.io for <owner>.github.io)
 #   TAG_PATTERN         jq regex the release tags must match
 #                       (default ^v[0-9]+\.[0-9]+\.[0-9]+$)
 #   MIN_VERSION         oldest release tag to index, compared with sort -V (optional)
@@ -59,7 +61,12 @@ repositories="${REPOSITORIES:?REPOSITORIES is required}"
 repository="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 owner="${repository%%/*}"
 name="${repository#*/}"
-pages_url="${PAGES_URL:-https://${owner,,}.github.io/${name}}"
+# A repository <owner>.github.io is served at the root of the domain.
+if [[ "${name,,}" == "${owner,,}.github.io" ]]; then
+  pages_url="${PAGES_URL:-https://${owner,,}.github.io}"
+else
+  pages_url="${PAGES_URL:-https://${owner,,}.github.io/${name}}"
+fi
 pages_url="${pages_url%/}"
 tag_pattern="${TAG_PATTERN:-^v[0-9]+\\.[0-9]+\\.[0-9]+$}"
 min_version="${MIN_VERSION:-}"
@@ -155,6 +162,27 @@ apt_base() {
   fi
 }
 
+# GitHub Pages serves every file with a cache time of 10 minutes, so right after a publish
+# a client can get the new InRelease or repomd.xml and an old file it lists. Files named
+# by their hash never change, so the ones of the last <generations> builds stay:
+#   keep_generations <dir> <file>...
+# records the files (names relative to <dir>) as the newest build in <dir>/generations
+# and deletes the files in <dir> that none of the kept builds lists.
+generations=3
+keep_generations() {
+  local dir="$1" file
+  shift
+  {
+    tail -n "$((generations - 1))" "${dir}/generations" 2>/dev/null || true
+    echo "$*"
+  } >"${work}/generations"
+  mv "${work}/generations" "${dir}/generations"
+  for file in "${dir}"/*; do
+    [[ "${file}" != "${dir}/generations" ]] || continue
+    tr ' ' '\n' <"${dir}/generations" | grep -qxF "${file#"${dir}/"}" || rm -f "${file}"
+  done
+}
+
 apt_index() {
   local id="$1" repo="$2" tags="$3" assets="$4"
   local tag cached key cache="${site}/apt/${id}/releases" dir="${site}/apt/${id}" archs base
@@ -191,6 +219,16 @@ apt_index() {
     cat "${cache}/${tag}.Packages"
   done >"${dir}/Packages"
   xz -9 --keep --force "${dir}/Packages"
+  # apt fetches the index files by their hash (Acquire-By-Hash), the strongest one in
+  # Release. That works for flat repositories too: ./by-hash/SHA512/<hash>.
+  local byhash="${dir}/by-hash/SHA512" hashes=() file hash
+  mkdir -p "${byhash}"
+  for file in Packages Packages.xz; do
+    hash="$(sha512sum "${dir}/${file}" | cut -d' ' -f1)"
+    cp "${dir}/${file}" "${byhash}/${hash}"
+    hashes+=("${hash}")
+  done
+  keep_generations "${byhash}" "${hashes[@]}"
   archs="$(awk '$1 == "Architecture:" && $2 != "all" { print $2 }' "${dir}/Packages" | sort -u | xargs)"
   (
     cd "${dir}"
@@ -200,6 +238,7 @@ apt_index() {
       -o "APT::FTPArchive::Release::Label=${id}" \
       -o "APT::FTPArchive::Release::Architectures=${archs}" \
       -o "APT::FTPArchive::Release::Description=${id} from ${repo}" \
+      -o "APT::FTPArchive::Release::Acquire-By-Hash=yes" \
       -o "APT::FTPArchive::Release::Default-Patterns=false" \
       -o "APT::FTPArchive::Release::Patterns::=Packages" \
       -o "APT::FTPArchive::Release::Patterns::=Packages.xz" \
@@ -224,7 +263,7 @@ EOF
 
 rpm_repo() {
   local id="$1" repo="$2" tags="$3" assets="$4"
-  local tag meta key rpm sigs dir="${site}/rpm/${id}" base
+  local tag meta key rpm sigs file dir="${site}/rpm/${id}" base
   base="$(apt_base "${repo}")"
   if [[ "${REFRESH:-false}" == true ]]; then
     rm -rf "${dir}/releases"
@@ -275,8 +314,15 @@ rpm_repo() {
   rm -rf "${work}/merged"
   # mergerepo_c keeps each package's xml:base. --all: every version, not only the newest.
   mergerepo_c --all --no-database --omit-baseurl --outputdir "${work}/merged" "${merge[@]}" >/dev/null
-  rm -rf "${dir}/repodata"
-  mv "${work}/merged/repodata" "${dir}/repodata"
+  # The metadata files are named by their hash; the ones of the last builds stay next to
+  # the new repomd.xml.
+  mkdir -p "${dir}/repodata"
+  local files=()
+  for file in "${work}/merged/repodata"/*; do
+    files+=("${file##*/}")
+    mv "${file}" "${dir}/repodata/"
+  done
+  keep_generations "${dir}/repodata" "${files[@]}"
   if [[ -n "${GPG_FINGERPRINT:-}" ]]; then
     sign --armor --detach-sign -o "${dir}/repodata/repomd.xml.asc" "${dir}/repodata/repomd.xml"
   fi
@@ -307,7 +353,6 @@ fi
 
 mkdir -p "${site}/state"
 cp "${public_key}" "${site}/gpg.asc"
-touch "${site}/.nojekyll"
 
 # A change of a setting that ends up in the indexes rebuilds them.
 settings="# apt=mirror pages=${pages_url}"

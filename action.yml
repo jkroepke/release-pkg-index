@@ -58,10 +58,18 @@ inputs:
     description: The branch GitHub Pages serves. It also keeps the state between runs.
     default: gh-pages
   pages-url:
-    description: URL of the Pages site. Default https://<owner>.github.io/<name>.
+    description: >-
+      URL of the Pages site, for a custom domain. Default https://<owner>.github.io/<name>
+      (https://<owner>.github.io for the repository <owner>.github.io), plus site-path.
+    default: ""
+  site-path:
+    description: >-
+      Directory on the Pages branch that the action owns, for example packages, when the
+      branch also serves other content. Empty: the whole branch, and the action turns
+      Jekyll off with a .nojekyll file.
     default: ""
   site-files:
-    description: Directory in the workspace whose content is copied to the root of the Pages site, for example an index.html.
+    description: Directory in the workspace whose content is copied to site-path on the Pages site, for example an index.html.
     default: ""
   create-index-page:
     description: >-
@@ -114,15 +122,37 @@ runs:
   steps:
     - id: paths
       shell: bash
+      env:
+        PAGES_URL: ${{ inputs.pages-url }}
+        SITE_PATH: ${{ inputs.site-path }}
+        REPOSITORY: ${{ github.repository }}
       run: |
         base="${RUNNER_TEMP}/release-pkg-index"
         rm -rf "${base}"
         mkdir -p "${base}"
+        # site-path without leading and trailing slashes.
+        path="$(sed 's#^/*##; s#/*$##' <<<"${SITE_PATH}")"
+        if [[ -n "${path}" && ! "${path}" =~ ^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$ || "/${path}/" == */../* || "/${path}/" == */./* ]]; then
+          echo "::error::site-path ${SITE_PATH} is not a relative directory path"
+          exit 1
+        fi
+        owner="${REPOSITORY%%/*}"
+        name="${REPOSITORY#*/}"
+        if [[ -z "${PAGES_URL}" ]]; then
+          if [[ "${name,,}" == "${owner,,}.github.io" ]]; then
+            PAGES_URL="https://${owner,,}.github.io"
+          else
+            PAGES_URL="https://${owner,,}.github.io/${name}"
+          fi
+          PAGES_URL+="${path:+/${path}}"
+        fi
         {
-          echo "RELEASE_PKG_INDEX_SITE=${base}/site"
+          echo "RELEASE_PKG_INDEX_BRANCH=${base}/branch"
+          echo "RELEASE_PKG_INDEX_SITE=${base}/branch${path:+/${path}}"
+          echo "RELEASE_PKG_INDEX_PAGES_URL=${PAGES_URL%/}"
           echo "RELEASE_PKG_INDEX_KEY=${base}/gpg.asc"
         } >> "${GITHUB_ENV}"
-        echo "site=${base}/site" >> "${GITHUB_OUTPUT}"
+        echo "site=${base}/branch${path:+/${path}}" >> "${GITHUB_OUTPUT}"
 
     - name: Install tools
       shell: bash
@@ -158,8 +188,8 @@ runs:
         status=0
         git "${auth[@]}" ls-remote --exit-code --heads "${url}" "${PAGES_BRANCH}" >/dev/null || status=$?
         case "${status}" in
-        0) git "${auth[@]}" clone --quiet --depth 1 --branch "${PAGES_BRANCH}" "${url}" "${RELEASE_PKG_INDEX_SITE}" ;;
-        2) git init --quiet --initial-branch "${PAGES_BRANCH}" "${RELEASE_PKG_INDEX_SITE}" ;;
+        0) git "${auth[@]}" clone --quiet --depth 1 --branch "${PAGES_BRANCH}" "${url}" "${RELEASE_PKG_INDEX_BRANCH}" ;;
+        2) git init --quiet --initial-branch "${PAGES_BRANCH}" "${RELEASE_PKG_INDEX_BRANCH}" ;;
         *)
           echo "::error::can't read the branch ${PAGES_BRANCH} of ${REPOSITORY}"
           exit 1
@@ -185,7 +215,7 @@ runs:
       env:
         REPOSITORIES: ${{ inputs.repositories }}
         GNUPGHOME: ${{ runner.temp }}/release-pkg-index/gnupg
-        PAGES_URL: ${{ inputs.pages-url }}
+        SITE_PATH: ${{ inputs.site-path }}
         TAG_PATTERN: ${{ inputs.tag-pattern }}
         MIN_VERSION: ${{ inputs.min-version }}
         EXCLUDE_ASSETS: ${{ inputs.exclude-assets }}
@@ -202,6 +232,12 @@ runs:
         APK_IMAGE: ${{ inputs.apk-image }}
       run: |
         site="${RELEASE_PKG_INDEX_SITE}"
+        export PAGES_URL="${RELEASE_PKG_INDEX_PAGES_URL}"
+        # The whole branch is the action's: GitHub Pages serves it as is. With site-path,
+        # Jekyll stays as the rest of the branch wants it; it passes these files through.
+        if [[ -z "${SITE_PATH}" ]]; then
+          touch "${RELEASE_PKG_INDEX_BRANCH}/.nojekyll"
+        fi
         # The files site-files added last time; the ones that are gone leave the site.
         mkdir -p "${site}/state"
         if [[ -f "${site}/state/site-files.list" ]]; then
@@ -234,13 +270,13 @@ runs:
       shell: bash
       env:
         CHANGED: ${{ steps.build.outputs.changed }}
-        PAGES_URL: ${{ inputs.pages-url }}
         DEB_IMAGES: ${{ inputs.smoke-test-deb-images }}
         RPM_IMAGES: ${{ inputs.smoke-test-rpm-images }}
         APK_IMAGES: ${{ inputs.smoke-test-apk-images }}
         APK_KEY_NAME: ${{ inputs.apk-key-name || format('{0}.rsa.pub', github.repository_owner) }}
         COMMAND: ${{ inputs.smoke-test-command }}
       run: |
+        export PAGES_URL="${RELEASE_PKG_INDEX_PAGES_URL}"
         for id in ${CHANGED}; do
           "${GITHUB_ACTION_PATH}/scripts/smoke-test.sh" "${RELEASE_PKG_INDEX_SITE}" "${id}"
         done

@@ -31,7 +31,12 @@ id="${2:?${usage}}"
 repository="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 owner="${repository%%/*}"
 name="${repository#*/}"
-pages_url="${PAGES_URL:-https://${owner,,}.github.io/${name}}"
+# A repository <owner>.github.io is served at the root of the domain.
+if [[ "${name,,}" == "${owner,,}.github.io" ]]; then
+  pages_url="${PAGES_URL:-https://${owner,,}.github.io}"
+else
+  pages_url="${PAGES_URL:-https://${owner,,}.github.io/${name}}"
+fi
 pages_url="${pages_url%/}"
 deb_images="${DEB_IMAGES-docker.io/library/debian:trixie}"
 rpm_images="${RPM_IMAGES-registry.fedoraproject.org/fedora:43}"
@@ -65,7 +70,7 @@ with open(sys.argv[3] + ".tmp", "w") as f:
 os.rename(sys.argv[3] + ".tmp", sys.argv[3])
 server.serve_forever()
 EOF
-python3 -I "${work}/server.py" "${root}" "${port}" "${work}/port" &
+python3 -I "${work}/server.py" "${root}" "${port}" "${work}/port" 2>"${work}/server.log" &
 server=$!
 for _ in $(seq 50); do
   [[ ! -s "${work}/port" ]] || break

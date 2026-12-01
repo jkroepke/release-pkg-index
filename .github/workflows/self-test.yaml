@@ -55,6 +55,8 @@ jobs:
             cmp - <(tail -n 1 "${SITE}/apt/openvpn-auth-oauth2/mirrors.txt")
           cat "${SITE}/rpm/openvpn-auth-oauth2.repo"
           test -s "${SITE}/rpm/openvpn-auth-oauth2/repodata/repomd.xml.asc"
+          grep -qx 'Acquire-By-Hash: yes' "${SITE}/apt/openvpn-auth-oauth2/Release"
+          test -f "${SITE}/.nojekyll"
           grep -q 'zypper addrepo' "${SITE}/index.html"
 
   # apk v3 against the .apk assets of GoReleaser's own releases. Only x86_64 and aarch64
@@ -73,6 +75,8 @@ jobs:
         uses: ./
         with:
           repositories: goreleaser/goreleaser
+          # Under a directory of the Pages branch, which keeps Jekyll on.
+          site-path: packages
           min-version: v2.18.3
           exclude-assets: ^(?!goreleaser_.*_(x86_64|aarch64)\.apk$)
           smoke-test-deb-images: ""
@@ -83,6 +87,9 @@ jobs:
         env:
           SITE: ${{ steps.action.outputs.site }}
         run: |
+          test "$(basename "${SITE}")" = packages
+          test ! -e "${SITE}/../.nojekyll"
+          grep -q '^https://jkroepke.github.io/release-pkg-index/packages/apk/' "${SITE}/apk/goreleaser.list"
           cat "${SITE}/apk/goreleaser.list"
           cat "${SITE}/apk/goreleaser/x86_64/pkgname-spec"
           test -s "${SITE}/apk/goreleaser/x86_64/Packages.adb"
