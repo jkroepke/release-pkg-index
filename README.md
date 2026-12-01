@@ -253,7 +253,7 @@ smoke test need Docker.
   index files by their hash, and the files of the last three builds stay, so a new
   `InRelease` or `repomd.xml` never meets an old file it lists. `repomd.xml` and its
   signature `repomd.xml.asc` are two files, though, which a cache could serve from two
-  builds. So the `.repo` file names a mirror list, and the list points to a snapshot
+  builds. So the `.repo` file refers to a mirror list, which points to a snapshot
   folder that holds one build's `repomd.xml`, signature and metadata and never changes.
   A cached mirror list points to an earlier snapshot, which stays for three builds:
   clients get metadata a few minutes old, never a mismatched signature. The mirror list
