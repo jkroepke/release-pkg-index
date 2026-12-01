@@ -11,8 +11,8 @@ Only the indices are published. The packages stay where they are, in the release
   so dnf downloads it from the release. zypper ignores `xml:base`, gets a 404 on Pages and
   takes the second `baseurl` of the `.repo` file, `https://github.com/<owner>/`, which
   leads to the same URL.
-- APT: a flat repository whose `Filename:` entries point at the release assets on
-  github.com. Where apt reads the index from depends on the [APT mode](#apt-modes).
+- APT: a flat repository on Pages whose `Filename:` entries point at the release assets
+  on github.com. apt's `mirror+` method reads it, see [APT](#apt).
 - apk (Alpine 3.23 and newer): an apk v3 index on Pages whose `pkgname-spec` is the
   release download URL, see [apk](#apk).
 
@@ -40,7 +40,7 @@ jobs:
     runs-on: ubuntu-26.04
     environment: ${{ github.event_name != 'pull_request' && 'Publish' || '' }}
     permissions:
-      contents: write # gh-pages, and the APT index releases in the mode release-assets
+      contents: write # the gh-pages branch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,7 +68,6 @@ Several repositories in one place, for example community builds of several tools
             podman-container-tools-community/skopeo
             podman-container-tools-community/buildah
             podman-container-tools-community/podman
-          apt-mode: release-assets
           rpm-priority: "10"
           site-files: packaging/site
           publish: ${{ github.event_name != 'pull_request' }}
@@ -92,9 +91,7 @@ no secrets of its own.
 4. Smoke test: installs the newest version a container can install and then the oldest
    one, in Debian and Fedora by default, from the new indices. A local server stands in
    for GitHub Pages; the packages still come from the real release assets.
-5. With `publish: true`: uploads the APT index releases (mode `release-assets`), then
-   pushes the Pages branch in one commit. If the upload fails, the state on the Pages
-   branch stays old and the next run builds again.
+5. With `publish: true`: pushes the Pages branch in one commit.
 6. Removes the key.
 
 ### Layout of the Pages site
@@ -104,7 +101,7 @@ For each repository `<repo>` (the name without the owner):
 | Path | Content |
 | --- | --- |
 | `apt/<repo>.sources` | deb822 sources file for apt, with the key inline |
-| `apt/<repo>/` | APT index (modes `mirror` and `pages-raw`), `mirrors.txt` (mode `mirror`), per-release cache |
+| `apt/<repo>/` | APT index, `mirrors.txt`, per-release cache |
 | `rpm/<repo>.repo` | repository file for dnf and zypper |
 | `rpm/<repo>/repodata/` | RPM repository metadata |
 | `rpm/<repo>/releases/<tag>/` | per-release cache |
@@ -139,21 +136,17 @@ with `openssl genrsa -out key.rsa 4096`. The packages themselves need no trusted
 signature: the signed index pins their hashes. `apk mkndx` runs in an Alpine container
 (`apk-image`). Packages already in the previous index are not downloaded again.
 
-## APT modes
+## APT
 
 apt resolves a flat repository's `Filename:` relative to the repository URI and can't
-take it from a different host. GitHub Pages can't redirect. So the index has to be read
-through github.com, or apt has to be told to fetch the index and the packages from
-different hosts. The modes differ only in that:
+take it from a different host, and GitHub Pages can't redirect. So the `.sources` file
+uses apt's [`mirror+`](https://manpages.debian.org/trixie/apt/apt-transport-mirror.1.en.html)
+method: `apt/<repo>/mirrors.txt` lists Pages as `type:index` and github.com as
+`type:deb`, and apt reads the index from Pages and the packages from the releases.
+Tested with apt 2.0 (Ubuntu 20.04) and newer.
 
-| `apt-mode` | apt reads the index from | Notes |
-| --- | --- | --- |
-| `mirror` (default) | GitHub Pages, through apt's [`mirror+`](https://manpages.debian.org/trixie/apt/apt-transport-mirror.1.en.html) method: `mirrors.txt` lists Pages as `type:index` and github.com as `type:deb` | No extra release and no redirect. Tested with apt 2.0 (Ubuntu 20.04) and newer. |
-| `release-assets` | the assets of a release `apt-<repo>` in the publishing repository | Adds a release with a non-version tag. In a repository that also has real releases, it shows in the release list (it never becomes "Latest"), and tools that look for the previous tag, such as GoReleaser, may need to ignore it. |
-| `pages-raw` | the Pages branch through `github.com/<owner>/<name>/raw/<branch>/` | Depends on github.com redirecting to raw.githubusercontent.com and on its caching. |
-
-The URIs are `https://github.com/<owner>/` when the packaged repository has the owner of
-the publishing repository, and `https://github.com/` otherwise.
+The `type:deb` URI is `https://github.com/<owner>/` when the packaged repository has the
+owner of the publishing repository, and `https://github.com/` otherwise.
 
 The `.sources` files carry the key inline in `Signed-By:`, which needs apt 2.3 or newer
 (Debian 12, Ubuntu 22.04). Older systems can put the key in a keyring file instead.
@@ -163,8 +156,6 @@ The `.sources` files carry the key inline in `Signed-By:`, which needs apt 2.3 o
 | Input | Default | Description |
 | --- | --- | --- |
 | `repositories` | (required) | `owner/repo` entries, separated by whitespace or newlines. The repository names must be unique. |
-| `apt-mode` | `mirror` | `mirror`, `release-assets` or `pages-raw`, see above. |
-| `apt-release-prefix` | `apt-` | Tag prefix of the APT index releases (mode `release-assets`). |
 | `publish` | `false` | `true` publishes. Anything else builds and tests with a throwaway key. |
 | `force` | `false` | `true` rebuilds every index. Runs that do not publish always rebuild. |
 | `gpg-private-key` | | Armored private key that signs the indices. Needed when publishing. |
@@ -188,7 +179,7 @@ The `.sources` files carry the key inline in `Signed-By:`, which needs apt 2.3 o
 | `apk-key-name` | `<owner>.rsa.pub` | Filename of the apk public key on the site. |
 | `apk-image` | `alpine:3.23` (pinned) | Image with apk-tools 3 that builds the apk indices. |
 | `smoke-test-command` | `"$PACKAGE" --version` | Command run after each install. Empty runs nothing. |
-| `token` | `${{ github.token }}` | For the API, the Pages branch and the APT releases. |
+| `token` | `${{ github.token }}` | For the API and the Pages branch. |
 
 Outputs: `changed` (the repository names that were rebuilt) and `site` (the path of the
 built site).
@@ -209,8 +200,8 @@ they are missing. apk indices and the smoke test need Docker.
 ## Development
 
 The scripts in `scripts/` run outside of Actions too; see the comment at the top of each.
-`.github/workflows/self-test.yaml` runs the action in every APT mode against
-jkroepke/openvpn-auth-oauth2, without publishing.
+`.github/workflows/self-test.yaml` runs the action against
+jkroepke/openvpn-auth-oauth2 and goreleaser/goreleaser, without publishing.
 
 ## Related
 

@@ -1,7 +1,7 @@
 name: self-test
 
-# Runs the action from this checkout against jkroepke/openvpn-auth-oauth2 in every APT
-# mode: it builds the indexes of the newest releases with a throwaway key and installs the
+# Runs the action from this checkout against jkroepke/openvpn-auth-oauth2: it builds the
+# indices of the newest releases with a throwaway key and installs the
 # newest and the oldest of them in Debian, Fedora and Rocky Linux. Nothing is published.
 
 on:
@@ -18,14 +18,10 @@ concurrency:
 
 jobs:
   self-test:
-    name: action (${{ matrix.apt-mode }})
+    name: action
     runs-on: ubuntu-26.04
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        apt-mode: [mirror, release-assets, pages-raw]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,7 +31,6 @@ jobs:
         uses: ./
         with:
           repositories: jkroepke/openvpn-auth-oauth2
-          apt-mode: ${{ matrix.apt-mode }}
           # A few releases keep the run short. openvpn-auth-oauth2 itself needs v1.6.0.
           min-version: v1.28.0
           exclude-assets: _amd64v[0-9]+\.
@@ -54,7 +49,10 @@ jobs:
           SITE: ${{ steps.action.outputs.site }}
         run: |
           test "${CHANGED}" = openvpn-auth-oauth2
-          cat "${SITE}/apt/openvpn-auth-oauth2.sources" | head -n 3
+          head -n 3 "${SITE}/apt/openvpn-auth-oauth2.sources"
+          cat "${SITE}/apt/openvpn-auth-oauth2/mirrors.txt"
+          printf '%s\ttype:deb\n' https://github.com/jkroepke/ |
+            cmp - <(tail -n 1 "${SITE}/apt/openvpn-auth-oauth2/mirrors.txt")
           cat "${SITE}/rpm/openvpn-auth-oauth2.repo"
           test -s "${SITE}/rpm/openvpn-auth-oauth2/repodata/repomd.xml.asc"
           grep -q 'zypper addrepo' "${SITE}/index.html"
@@ -93,19 +91,14 @@ jobs:
 
   # The action always publishes from this repository, whose owner is the one of
   # openvpn-auth-oauth2, so its apt URIs are relative to https://github.com/jkroepke/.
-  # This job runs the scripts as if another owner published the indexes, which makes them
+  # This job runs the scripts as if another owner published the indices, which makes them
   # relative to https://github.com/.
   other-owner:
-    name: scripts (other owner, ${{ matrix.apt-mode }})
+    name: scripts (other owner)
     runs-on: ubuntu-26.04
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        apt-mode: [mirror, release-assets]
     env:
-      APT_MODE: ${{ matrix.apt-mode }}
       REPOSITORIES: jkroepke/openvpn-auth-oauth2
       MIN_VERSION: v1.28.0
       EXCLUDE_ASSETS: _amd64v[0-9]+\.
@@ -129,9 +122,10 @@ jobs:
           export GITHUB_REPOSITORY=example/packages
           fingerprint="$(scripts/setup-gpg.sh "${RUNNER_TEMP}/gpg.asc" | sed -n 's/^fingerprint=//p')"
           mkdir site
-          GPG_FINGERPRINT="${fingerprint}" PUBLIC_KEY="${RUNNER_TEMP}/gpg.asc" scripts/build.sh site apt
+          GPG_FINGERPRINT="${fingerprint}" PUBLIC_KEY="${RUNNER_TEMP}/gpg.asc" scripts/build.sh site
           head -n 3 site/apt/openvpn-auth-oauth2.sources
-          grep -q '^URIs: \(mirror+https://example.github.io/packages/.*\|https://github.com/\)$' \
+          grep -qx 'URIs: mirror+https://example.github.io/packages/apt/openvpn-auth-oauth2/mirrors.txt' \
             site/apt/openvpn-auth-oauth2.sources
-          grep -q '^Filename: jkroepke/openvpn-auth-oauth2/releases/download/' apt/openvpn-auth-oauth2/Packages
-          scripts/smoke-test.sh site apt openvpn-auth-oauth2
+          printf '%s\ttype:deb\n' https://github.com/ | cmp - <(tail -n 1 site/apt/openvpn-auth-oauth2/mirrors.txt)
+          grep -q '^Filename: jkroepke/openvpn-auth-oauth2/releases/download/' site/apt/openvpn-auth-oauth2/Packages
+          scripts/smoke-test.sh site openvpn-auth-oauth2

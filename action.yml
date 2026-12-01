@@ -14,20 +14,9 @@ inputs:
       whitespace or newlines. Each one gets its own APT and RPM repository, named after
       the repository name, so the names must be unique.
     required: true
-  apt-mode:
-    description: >-
-      Where apt reads the index from. mirror: GitHub Pages, with apt's mirror+ method
-      fetching the .deb files from github.com. release-assets: the assets of a release
-      <apt-release-prefix><repo> of this repository. pages-raw: the Pages branch through
-      github.com/<owner>/<name>/raw/. See the README.
-    default: mirror
-  apt-release-prefix:
-    description: Tag prefix of the APT index releases in the apt mode release-assets.
-    default: apt-
   publish:
     description: >-
-      true pushes the Pages branch and uploads the APT index releases. Anything else builds
-      and tests with a throwaway key and publishes nothing, as for pull requests.
+      true pushes the Pages branch. Anything else builds and tests with a throwaway key and publishes nothing, as for pull requests.
     default: "false"
   force:
     description: >-
@@ -109,8 +98,7 @@ inputs:
     default: '"$PACKAGE" --version'
   token:
     description: >-
-      Token for the GitHub API, the Pages branch and the APT index releases. Publishing
-      needs contents: write on this repository.
+      Token for the GitHub API and the Pages branch. Publishing needs contents: write on this repository.
     default: ${{ github.token }}
 
 outputs:
@@ -132,7 +120,6 @@ runs:
         mkdir -p "${base}"
         {
           echo "RELEASE_PKG_INDEX_SITE=${base}/site"
-          echo "RELEASE_PKG_INDEX_APT=${base}/apt"
           echo "RELEASE_PKG_INDEX_KEY=${base}/gpg.asc"
         } >> "${GITHUB_ENV}"
         echo "site=${base}/site" >> "${GITHUB_OUTPUT}"
@@ -186,9 +173,6 @@ runs:
       env:
         REPOSITORIES: ${{ inputs.repositories }}
         GNUPGHOME: ${{ runner.temp }}/release-pkg-index/gnupg
-        APT_MODE: ${{ inputs.apt-mode }}
-        APT_RELEASE_PREFIX: ${{ inputs.apt-release-prefix }}
-        PAGES_BRANCH: ${{ inputs.pages-branch }}
         PAGES_URL: ${{ inputs.pages-url }}
         TAG_PATTERN: ${{ inputs.tag-pattern }}
         MIN_VERSION: ${{ inputs.min-version }}
@@ -210,7 +194,7 @@ runs:
         fi
         GPG_FINGERPRINT="${RELEASE_PKG_INDEX_FINGERPRINT}" PUBLIC_KEY="${RELEASE_PKG_INDEX_KEY}" \
           APK_KEY="${RELEASE_PKG_INDEX_APK_KEY}" \
-          "${GITHUB_ACTION_PATH}/scripts/build.sh" "${RELEASE_PKG_INDEX_SITE}" "${RELEASE_PKG_INDEX_APT}"
+          "${GITHUB_ACTION_PATH}/scripts/build.sh" "${RELEASE_PKG_INDEX_SITE}"
         if [[ "${CREATE_INDEX_PAGE}" == true && ! -f "${SITE_FILES:-/nonexistent}/index.html" ]]; then
           GPG_FINGERPRINT="${RELEASE_PKG_INDEX_FINGERPRINT}" \
             python3 -I "${GITHUB_ACTION_PATH}/scripts/index-page.py" "${RELEASE_PKG_INDEX_SITE}"
@@ -221,9 +205,6 @@ runs:
       shell: bash
       env:
         CHANGED: ${{ steps.build.outputs.changed }}
-        APT_MODE: ${{ inputs.apt-mode }}
-        APT_RELEASE_PREFIX: ${{ inputs.apt-release-prefix }}
-        PAGES_BRANCH: ${{ inputs.pages-branch }}
         PAGES_URL: ${{ inputs.pages-url }}
         DEB_IMAGES: ${{ inputs.smoke-test-deb-images }}
         RPM_IMAGES: ${{ inputs.smoke-test-rpm-images }}
@@ -232,20 +213,17 @@ runs:
         COMMAND: ${{ inputs.smoke-test-command }}
       run: |
         for id in ${CHANGED}; do
-          "${GITHUB_ACTION_PATH}/scripts/smoke-test.sh" "${RELEASE_PKG_INDEX_SITE}" "${RELEASE_PKG_INDEX_APT}" "${id}"
+          "${GITHUB_ACTION_PATH}/scripts/smoke-test.sh" "${RELEASE_PKG_INDEX_SITE}" "${id}"
         done
 
     - name: Publish
       if: inputs.publish == 'true'
       shell: bash
       env:
-        CHANGED: ${{ steps.build.outputs.changed }}
-        APT_MODE: ${{ inputs.apt-mode }}
-        APT_RELEASE_PREFIX: ${{ inputs.apt-release-prefix }}
         PAGES_BRANCH: ${{ inputs.pages-branch }}
         GH_TOKEN: ${{ inputs.token }}
       run: |
-        "${GITHUB_ACTION_PATH}/scripts/publish.sh" "${RELEASE_PKG_INDEX_SITE}" "${RELEASE_PKG_INDEX_APT}"
+        "${GITHUB_ACTION_PATH}/scripts/publish.sh" "${RELEASE_PKG_INDEX_SITE}"
 
     - name: Remove the signing key
       if: always()

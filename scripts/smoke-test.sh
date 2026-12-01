@@ -3,11 +3,10 @@
 # containers: the newest version the container can install, then the oldest one, so the
 # index has to carry every release.
 #
-#   scripts/smoke-test.sh <site> <apt-out> <id>
+#   scripts/smoke-test.sh <site> <id>
 #
 # A local server stands in for GitHub Pages and github.com: it serves <site> under
-# /pages/ and the APT index where the APT mode puts it, and redirects everything else to
-# github.com. So apt, dnf and apk read the new indexes, signed with this run's key, and
+# /pages/ and redirects everything else to github.com. So apt, dnf and apk read the new indexes, signed with this run's key, and
 # still download the packages from the real release assets. (The download URLs of an apk
 # index are part of the signed index, so apk goes to github.com directly.)
 #
@@ -26,16 +25,12 @@
 set -euo pipefail
 shopt -s nullglob
 
-usage="usage: scripts/smoke-test.sh <site> <apt-out> <id>"
+usage="usage: scripts/smoke-test.sh <site> <id>"
 site="$(realpath "${1:?${usage}}")"
-apt_out="$(realpath -m "${2:?${usage}}")"
-id="${3:?${usage}}"
+id="${2:?${usage}}"
 repository="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 owner="${repository%%/*}"
 name="${repository#*/}"
-apt_mode="${APT_MODE:-mirror}"
-apt_release_prefix="${APT_RELEASE_PREFIX:-apt-}"
-branch="${PAGES_BRANCH:-gh-pages}"
 pages_url="${PAGES_URL:-https://${owner,,}.github.io/${name}}"
 pages_url="${pages_url%/}"
 deb_images="${DEB_IMAGES-docker.io/library/debian:trixie}"
@@ -50,22 +45,8 @@ trap 'kill "${server}" 2>/dev/null || true; rm -rf "${work}"' EXIT
 
 local_url="http://127.0.0.1:${port}"
 root="${work}/root"
-mkdir -p "${root}"
+mkdir -p "${root}/mirrors"
 ln -s "${site}" "${root}/pages"
-case "${apt_mode}" in
-release-assets)
-  mkdir -p "${root}/${owner}/${name}/releases/download"
-  ln -s "${apt_out}/${id}" "${root}/${owner}/${name}/releases/download/${apt_release_prefix}${id}"
-  ;;
-pages-raw)
-  # github.com redirects /raw/ to raw.githubusercontent.com, which serves the branch.
-  mkdir -p "${root}/${owner}/${name}/raw"
-  ln -s "${site}" "${root}/${owner}/${name}/raw/${branch}"
-  ;;
-mirror)
-  mkdir -p "${root}/mirrors"
-  ;;
-esac
 
 cat >"${work}/server.py" <<'EOF'
 import http.server, os, sys
@@ -92,16 +73,12 @@ localize() {
   sed "s#${pages_url}/#${local_url}/pages/#g; s#https://github.com/#${local_url}/#g" "$@"
 }
 
-if [[ -n "${deb_images}" && -s "${apt_out}/${id}/Packages" ]]; then
-  if [[ "${apt_mode}" == mirror ]]; then
-    localize "${site}/apt/${id}/mirrors.txt" >"${root}/mirrors/${id}.txt"
-    sed "s#^URIs: .*#URIs: mirror+${local_url}/mirrors/${id}.txt#" "${site}/apt/${id}.sources" \
-      >"${work}/${id}.sources"
-  else
-    localize "${site}/apt/${id}.sources" >"${work}/${id}.sources"
-  fi
+if [[ -n "${deb_images}" && -s "${site}/apt/${id}/Packages" ]]; then
+  localize "${site}/apt/${id}/mirrors.txt" >"${root}/mirrors/${id}.txt"
+  sed "s#^URIs: .*#URIs: mirror+${local_url}/mirrors/${id}.txt#" "${site}/apt/${id}.sources" \
+    >"${work}/${id}.sources"
   # "<package> <version>" lines, newest first.
-  awk '$1 == "Package:" { p = $2 } $1 == "Version:" { print p, $2 }' "${apt_out}/${id}/Packages" |
+  awk '$1 == "Package:" { p = $2 } $1 == "Version:" { print p, $2 }' "${site}/apt/${id}/Packages" |
     sort -u | sort -k1,1 -k2,2Vr >"${work}/versions"
   for image in ${deb_images}; do
     echo "::group::${id}: apt in ${image}"

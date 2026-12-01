@@ -3,7 +3,7 @@
 # repositories. Packages are never copied: every index entry points at the .deb or .rpm
 # asset of the release it belongs to.
 #
-#   scripts/build.sh <site> <apt-out>
+#   scripts/build.sh <site>
 #
 # <site> is the GitHub Pages site (a checkout of the Pages branch, empty on the first
 # run). For every repository <id> (its name without the owner) it gets:
@@ -11,8 +11,9 @@
 #                               xml:base of its release download URL
 #   rpm/<id>/releases/<tag>/    the RPM metadata of one release (cache)
 #   apt/<id>/releases/<tag>.Packages  the APT stanzas of one release (cache)
-#   apt/<id>/Packages, ...      the APT index, in the apt modes pages-raw and mirror
-#   apt/<id>/mirrors.txt        the mirror list, in the apt mode mirror
+#   apt/<id>/Packages, ...      the APT index (Packages, Packages.xz, Release, InRelease,
+#                               Release.gpg)
+#   apt/<id>/mirrors.txt        the mirror list for apt's mirror+ method
 #   apt/<id>.sources, rpm/<id>.repo, gpg.asc
 #   apk/<id>/<arch>/Packages.adb, apk/<id>.list, apk/<key name>  see scripts/apk-index.sh
 #   state/<id>.txt              the settings and release assets the indexes were built
@@ -21,21 +22,15 @@
 # repository whose release assets did not change. A re-uploaded asset gets a new ID and
 # so triggers a rebuild.
 #
-# <apt-out>/<id>/ gets the APT index (Packages, Packages.xz, Release, InRelease,
-# Release.gpg) of every repository that was rebuilt. scripts/publish.sh uploads it as the
-# release <prefix><id> in the apt mode release-assets; the other modes keep a copy in
-# <site>. The smoke test reads it from there.
-#
 # Every APT index is a flat repository whose Filename points at github.com:
-# [<owner>/]<repo>/releases/download/<tag>/<file>.deb, see apt_base. Only the place apt
-# reads the index from differs between the modes; see the README.
+# [<owner>/]<repo>/releases/download/<tag>/<file>.deb, see apt_base. apt can't take a
+# Filename from another host than the index, and GitHub Pages can't redirect, so the
+# .sources file uses apt's mirror+ method: mirrors.txt lists Pages for the index files
+# (type:index) and github.com for the packages (type:deb).
 #
 # Environment:
 #   REPOSITORIES        owner/repo entries, separated by whitespace (required)
 #   GITHUB_REPOSITORY   the repository that publishes the indexes, owner/name (required)
-#   APT_MODE            mirror (default), release-assets or pages-raw
-#   APT_RELEASE_PREFIX  tag prefix of the APT index releases (default apt-)
-#   PAGES_BRANCH        the Pages branch, for pages-raw (default gh-pages)
 #   PAGES_URL           URL of the Pages site (default https://<owner>.github.io/<name>)
 #   TAG_PATTERN         jq regex the release tags must match
 #                       (default ^v[0-9]+\.[0-9]+\.[0-9]+$)
@@ -54,16 +49,12 @@
 set -euo pipefail
 shopt -s nullglob
 
-usage="usage: scripts/build.sh <site> <apt-out>"
+usage="usage: scripts/build.sh <site>"
 site="$(realpath "${1:?${usage}}")"
-apt_out="$(realpath -m "${2:?${usage}}")"
 repositories="${REPOSITORIES:?REPOSITORIES is required}"
 repository="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 owner="${repository%%/*}"
 name="${repository#*/}"
-apt_mode="${APT_MODE:-mirror}"
-apt_release_prefix="${APT_RELEASE_PREFIX:-apt-}"
-branch="${PAGES_BRANCH:-gh-pages}"
 pages_url="${PAGES_URL:-https://${owner,,}.github.io/${name}}"
 pages_url="${pages_url%/}"
 tag_pattern="${TAG_PATTERN:-^v[0-9]+\\.[0-9]+\\.[0-9]+$}"
@@ -76,14 +67,6 @@ api_url="${GITHUB_API_URL:-https://api.github.com}"
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
-
-case "${apt_mode}" in
-release-assets | pages-raw | mirror) ;;
-*)
-  echo "::error::unknown apt mode ${apt_mode}, use release-assets, pages-raw or mirror"
-  exit 1
-  ;;
-esac
 
 curl_args=(--fail --silent --show-error --location --retry 5 --retry-all-errors)
 api_args=(-H "Accept: application/vnd.github+json")
@@ -147,31 +130,13 @@ apt_base() {
   fi
 }
 
-# Where apt reads the index from, as the URIs and Suites of the .sources file.
-apt_uri() {
-  local id="$1" repo="$2"
-  case "${apt_mode}" in
-  release-assets | pages-raw) apt_base "${repo}" ;;
-  mirror) echo "mirror+${pages_url}/apt/${id}/mirrors.txt" ;;
-  esac
-}
-apt_suite() {
-  local id="$1" repo="$2" base suite
-  base="$(apt_base "${repo}")"
-  case "${apt_mode}" in
-  release-assets) suite="${owner}/${name}/releases/download/${apt_release_prefix}${id}/" ;;
-  pages-raw) suite="${owner}/${name}/raw/${branch}/apt/${id}/" ;;
-  mirror) suite="./" ;;
-  esac
-  # Relative to the URI.
-  echo "${suite#"${base#https://github.com/}"}"
-}
-
 apt_index() {
   local id="$1" repo="$2" tags="$3" assets="$4"
-  local tag cached cache="${site}/apt/${id}/releases" dir="${apt_out}/${id}" archs base
+  local tag cached cache="${site}/apt/${id}/releases" dir="${site}/apt/${id}" archs base
   base="$(apt_base "${repo}")"
-  mkdir -p "${cache}" "${dir}"
+  mkdir -p "${cache}"
+  # The index files of the last build, and of an earlier layout, go.
+  find "${dir}" -mindepth 1 -maxdepth 1 -type f -delete
   for tag in ${tags}; do
     cached="${cache}/${tag}.Packages"
     [[ ! -s "${cached}" ]] || continue
@@ -196,11 +161,10 @@ apt_index() {
   archs="$(awk '$1 == "Architecture:" && $2 != "all" { print $2 }' "${dir}/Packages" | sort -u | xargs)"
   (
     cd "${dir}"
-    # Only the index files: in the Pages modes the directory also holds releases/.
+    # Only the index files, not releases/ or mirrors.txt.
     apt-ftparchive \
       -o "APT::FTPArchive::Release::Origin=${owner}" \
       -o "APT::FTPArchive::Release::Label=${id}" \
-      -o "APT::FTPArchive::Release::Suite=$(apt_suite "${id}" "${repo}")" \
       -o "APT::FTPArchive::Release::Architectures=${archs}" \
       -o "APT::FTPArchive::Release::Description=${id} from ${repo}" \
       -o "APT::FTPArchive::Release::Default-Patterns=false" \
@@ -214,22 +178,12 @@ apt_index() {
     fi
   )
 
-  # The Pages modes serve the index from the site. Files of an earlier layout go.
-  local pages="${site}/apt/${id}"
-  find "${pages}" -mindepth 1 -maxdepth 1 -type f -delete
-  case "${apt_mode}" in
-  pages-raw | mirror)
-    cp "${dir}"/* "${pages}/"
-    ;;
-  esac
-  if [[ "${apt_mode}" == mirror ]]; then
-    printf '%s/apt/%s/\ttype:index\n%s\ttype:deb\n' "${pages_url}" "${id}" "${base}" \
-      >"${pages}/mirrors.txt"
-  fi
+  printf '%s/apt/%s/\ttype:index\n%s\ttype:deb\n' "${pages_url}" "${id}" "${base}" \
+    >"${dir}/mirrors.txt"
   cat >"${site}/apt/${id}.sources" <<EOF
 Types: deb
-URIs: $(apt_uri "${id}" "${repo}")
-Suites: $(apt_suite "${id}" "${repo}")
+URIs: mirror+${pages_url}/apt/${id}/mirrors.txt
+Suites: ./
 Signed-By:
 ${signed_by}
 EOF
@@ -309,12 +263,12 @@ if [[ -n "$(sort <<<"${ids}" | uniq -d)" ]]; then
   exit 1
 fi
 
-mkdir -p "${site}/state" "${apt_out}"
+mkdir -p "${site}/state"
 cp "${public_key}" "${site}/gpg.asc"
 touch "${site}/.nojekyll"
 
 # A change of a setting that ends up in the indexes rebuilds them.
-settings="# apt-mode=${apt_mode} prefix=${apt_release_prefix} branch=${branch} pages=${pages_url}"
+settings="# apt=mirror pages=${pages_url}"
 settings+=" tags=${tag_pattern} min=${min_version} exclude=${exclude_assets}"
 settings+=" unsigned=${skip_unsigned_rpms} priority=${rpm_priority}"
 settings+=" key=$(sha256sum "${public_key}" | cut -d' ' -f1) rpm-layout=${rpm_layout}"
