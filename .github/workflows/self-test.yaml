@@ -137,7 +137,7 @@ jobs:
       - name: Publish in several commits
         uses: ./
         env:
-          RELEASE_PKG_INDEX_COMMIT_BYTES: "300000"
+          RELEASE_PKG_INDEX_COMMIT_BYTES: "20000"
         with:
           repositories: jkroepke/openvpn-auth-oauth2
           min-version: v1.28.0

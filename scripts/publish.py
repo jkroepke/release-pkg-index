@@ -125,6 +125,7 @@ for path in rest_of_site:
 if current or last or deleted:
     commits.append((current + last, deleted))
 
+print(f"{len(added)} files to add or change, {len(deleted)} to delete, in {len(commits)} commits")
 mutation = """mutation ($input: CreateCommitOnBranchInput!) {
   createCommitOnBranch(input: $input) { commit { oid url } }
 }"""
