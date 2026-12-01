@@ -56,7 +56,7 @@ jobs:
           cat "${SITE}/rpm/openvpn-auth-oauth2.repo"
           test -s "${SITE}/rpm/openvpn-auth-oauth2/repodata/repomd.xml.asc"
           ls "${SITE}/rpm/openvpn-auth-oauth2/repodata"
-          grep -q 'dnf install openvpn-auth-oauth2$' "${SITE}/index.html"
+          grep -q 'dnf install openvpn-auth-oauth2<' "${SITE}/index.html"
           grep -qx 'Acquire-By-Hash: yes' "${SITE}/apt/openvpn-auth-oauth2/Release"
           test -f "${SITE}/.nojekyll"
           grep -q 'zypper addrepo' "${SITE}/index.html"
