@@ -208,6 +208,7 @@ The `.sources` files carry the key inline in `Signed-By:`, which needs apt 2.3 o
 | `public-key-file` | export of the signing key | Public key file published as `gpg.asc` and in the `.sources` files. It must hold the keys that sign the indices and the RPMs. Runs that do not publish add it to the throwaway key, so dnf can check the RPM signatures. |
 | `tag-pattern` | `^v[0-9]+\.[0-9]+\.[0-9]+$` | jq regular expression the release tags must match. Drafts and prereleases are always left out. |
 | `min-version` | | Oldest tag to index, for example `v1.6.0`, compared with `sort -V`. |
+| `formats` | `apt rpm apk` | The indices to build. The index of a format left out leaves the site, for example `apt rpm` for a repository whose `.apk` assets need no index. |
 | `exclude-assets` | | jq regular expression; assets whose name matches stay out, for example `_amd64v[0-9]+\.` |
 | `skip-unsigned-rpms` | `true` | Leaves unsigned RPMs out; the `.repo` files set `gpgcheck=1`. |
 | `rpm-priority` | | `priority=` of the `.repo` files, for example `10` to win over the distribution's packages. |

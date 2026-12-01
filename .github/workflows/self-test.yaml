@@ -33,6 +33,7 @@ jobs:
           repositories: jkroepke/openvpn-auth-oauth2
           # A few releases keep the run short. openvpn-auth-oauth2 itself needs v1.6.0.
           min-version: v1.28.0
+          formats: apt rpm
           exclude-assets: _amd64v[0-9]+\.
           create-index-page: true
           public-key-file: test/openvpn-auth-oauth2.asc

@@ -45,8 +45,11 @@ inputs:
   min-version:
     description: Oldest release tag to index, for example v1.6.0 (compared with sort -V).
     default: ""
+  formats:
+    description: The indices to build, separated by spaces, of apt, rpm and apk. The index of a format left out leaves the site.
+    default: apt rpm apk
   exclude-assets:
-    description: Regular expression (jq); .deb and .rpm assets whose name matches stay out, for example _amd64v[0-9]+\.
+    description: Regular expression (jq); assets whose name matches stay out, for example _amd64v[0-9]+\.
     default: ""
   skip-unsigned-rpms:
     description: true leaves unsigned RPMs out of the index; the .repo files set gpgcheck=1, which refuses them.
@@ -224,6 +227,7 @@ runs:
         TAG_PATTERN: ${{ inputs.tag-pattern }}
         MIN_VERSION: ${{ inputs.min-version }}
         EXCLUDE_ASSETS: ${{ inputs.exclude-assets }}
+        FORMATS: ${{ inputs.formats }}
         SKIP_UNSIGNED_RPMS: ${{ inputs.skip-unsigned-rpms }}
         RPM_PRIORITY: ${{ inputs.rpm-priority }}
         SITE_FILES: ${{ inputs.site-files }}
