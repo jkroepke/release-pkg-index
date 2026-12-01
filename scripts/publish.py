@@ -12,7 +12,8 @@ base64-encoded), so a large change becomes several commits: first the files whos
 never change their contents (by-hash, snapshots, the hashed repodata files, the
 per-release caches), then the rest with the deletions, so Pages never serves an index
 whose files are missing. A branch that doesn't exist yet starts with a commit of one file
-through the REST API, which createCommitOnBranch can't create.
+through the REST API (GitHub signs it too): createCommitOnBranch needs the branch, and
+GraphQL's createRef a commit.
 
 Environment:
   GITHUB_REPOSITORY   owner/name (required)

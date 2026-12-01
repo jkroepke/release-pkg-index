@@ -245,9 +245,8 @@ smoke test need Docker.
   [example](#usage).
 - Keep the signing key in an environment (`Publish` in the example) that only the
   default branch can use.
-- GitHub signs the commits on the Pages branch, so a ruleset can require signed commits.
-  The commit that creates the branch on the first run goes through the REST API and
-  isn't signed; create the branch before you turn that rule on.
+- GitHub signs the commits on the Pages branch, also the one that creates it on the
+  first run, so a ruleset can require signed commits.
 
 ## Limits
 

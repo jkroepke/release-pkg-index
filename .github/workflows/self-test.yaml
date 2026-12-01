@@ -170,8 +170,8 @@ jobs:
             tee commits.txt
           # The first commit creates the branch; the first run adds at least two more.
           test "$(wc -l <commits.txt)" -ge 4
-          # Every commit but the one that created the branch is signed by GitHub.
-          if head -n -1 commits.txt | grep -q 'verified=false'; then
+          # GitHub signs every commit, also the one that created the branch.
+          if grep -q 'verified=false' commits.txt; then
             exit 1
           fi
           gh api "repos/${GITHUB_REPOSITORY}/contents/rpm/openvpn-auth-oauth2/mirrorlist?ref=${BRANCH}" \
