@@ -332,6 +332,9 @@ rpm_repo() {
   if [[ -n "${GPG_FINGERPRINT:-}" ]]; then
     sign --armor --detach-sign -o "${dir}/repodata/repomd.xml.asc" "${dir}/repodata/repomd.xml"
   fi
+  # zypper offers the key at this place when a repository is added by its URL alone,
+  # without the .repo file and its gpgkey.
+  cp "${public_key}" "${dir}/repodata/repomd.xml.key"
   {
     echo "[${owner}-${id}]"
     echo "name=${id} from ${owner}"

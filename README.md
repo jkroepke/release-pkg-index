@@ -133,7 +133,7 @@ Everything is under `site-path` (the root of the branch by default). For each re
 | `apt/<repo>.sources` | deb822 sources file for apt, with the key inline |
 | `apt/<repo>/` | APT index, `by-hash/` (the index files of the last three builds), `mirrors.txt`, per-release cache |
 | `rpm/<repo>.repo` | repository file for dnf and zypper |
-| `rpm/<repo>/repodata/` | RPM repository metadata, with the files of the last three builds |
+| `rpm/<repo>/repodata/` | RPM repository metadata, with the files of the last three builds, and `repomd.xml.key` |
 | `rpm/<repo>/releases/<tag>/` | per-release cache |
 | `apk/<repo>.list` | the line for `/etc/apk/repositories.d/` |
 | `apk/<repo>/<arch>/Packages.adb` | apk v3 index, with caches next to it |
