@@ -104,7 +104,7 @@ releases() {
   while :; do
     if ! out="$(curl "${curl_args[@]}" "${api_args[@]}" \
       "${api_url}/repos/${repo}/releases?per_page=100&page=${page}")"; then
-      echo "::error::can't list the releases of ${repo} (page ${page})"
+      echo "::error::can't list the releases of ${repo} (page ${page})" >&2
       exit 1
     fi
     [[ "$(jq length <<<"${out}")" -gt 0 ]] || break
@@ -193,7 +193,7 @@ keep_generations() {
   mv "${work}/generations" "${dir}/generations"
   for file in "${dir}"/*; do
     [[ "${file}" != "${dir}/generations" ]] || continue
-    tr ' ' '\n' <"${dir}/generations" | grep -qxF "${file#"${dir}/"}" || rm -f "${file}"
+    tr ' ' '\n' <"${dir}/generations" | grep -qxF "${file#"${dir}/"}" || rm -rf "${file}"
   done
 }
 
@@ -343,16 +343,31 @@ rpm_repo() {
   # zypper offers the key at this place when a repository is added by its URL alone,
   # without the .repo file and its gpgkey.
   cp "${public_key}" "${dir}/repodata/repomd.xml.key"
+  # For a few minutes after a publish the Pages cache can serve a new repomd.xml with the
+  # old repomd.xml.asc. So the .repo file names a mirror list instead of repodata/: it
+  # points to a snapshot of this build's repodata that never changes, and a cached, older
+  # mirror list to the snapshot of an earlier build, which stays for a few builds.
+  # repodata/ stays for older .repo files and zypper addrepo with the bare URL.
+  local snapshot
+  snapshot="$(sha256sum "${dir}/repodata/repomd.xml" | cut -c1-16)"
+  mkdir -p "${dir}/snapshots/${snapshot}/repodata"
+  for file in "${files[@]}" repomd.xml.asc repomd.xml.key; do
+    if [[ -f "${dir}/repodata/${file}" ]]; then
+      cp "${dir}/repodata/${file}" "${dir}/snapshots/${snapshot}/repodata/"
+    fi
+  done
+  keep_generations "${dir}/snapshots" "${snapshot}"
+  # dnf takes the packages from xml:base; zypper ignores it, gets a 404 from Pages and
+  # tries the next mirror, the base.
+  printf '%s\n' "${pages_url}/rpm/${id}/snapshots/${snapshot}/" "${base}" >"${dir}/mirrorlist"
   {
     echo "[${owner}-${id}]"
     echo "name=${id} from ${owner}"
-    echo "baseurl=${pages_url}/rpm/${id}/"
-    echo "        ${base}"
+    echo "mirrorlist=${pages_url}/rpm/${id}/mirrorlist"
     echo "enabled=1"
     echo "gpgcheck=1"
     echo "repo_gpgcheck=1"
-    # For a few minutes after a publish a cache can serve a new repomd.xml with the old
-    # repomd.xml.asc. dnf 4 would then fail for every repository, not only this one.
+    # A failing repository doesn't stop dnf 4 from using the others.
     echo "skip_if_unavailable=1"
     echo "gpgkey=${pages_url}/gpg.asc"
     if [[ -n "${rpm_priority}" ]]; then

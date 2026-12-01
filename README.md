@@ -9,8 +9,8 @@ Only the indices are published. The packages stay where they are, in the release
 - RPM: the repository metadata lives on GitHub Pages. Every package entry carries an
   `xml:base` of `https://github.com/<owner>/` and the rest of its release download URL,
   so dnf downloads it from the release. zypper ignores `xml:base`, gets a 404 on Pages and
-  takes the second `baseurl` of the `.repo` file, `https://github.com/<owner>/`, which
-  leads to the same URL.
+  takes the second mirror of the repository's mirror list, `https://github.com/<owner>/`,
+  which leads to the same URL.
 - APT: a flat repository on Pages whose `Filename:` entries point at the release assets
   on github.com. apt's `mirror+` method reads it, see [APT](#apt).
 - apk (Alpine 3.23 and newer): an apk v3 index on Pages whose `pkgname-spec` is the
@@ -136,7 +136,9 @@ Everything is under `site-path` (the root of the branch by default). For each re
 | `apt/<repo>.sources` | deb822 sources file for apt, with the key inline |
 | `apt/<repo>/` | APT index, `by-hash/` (the index files of the last three builds), `mirrors.txt`, per-release cache |
 | `rpm/<repo>.repo` | repository file for dnf and zypper |
-| `rpm/<repo>/repodata/` | RPM repository metadata, with the files of the last three builds, and `repomd.xml.key` |
+| `rpm/<repo>/mirrorlist` | The mirror list of the `.repo` file: the newest snapshot, then `https://github.com/<owner>/` |
+| `rpm/<repo>/snapshots/<hash>/repodata/` | The RPM metadata of each of the last three builds, never changed once written |
+| `rpm/<repo>/repodata/` | The newest RPM metadata, with the files of the last three builds, and `repomd.xml.key`, for `zypper addrepo` with the URL and older `.repo` files |
 | `rpm/<repo>/releases/<tag>/` | per-release cache |
 | `apk/<repo>.list` | the line for `/etc/apk/repositories.d/` |
 | `apk/<repo>/<arch>/Packages.adb` | apk v3 index, with caches next to it |
@@ -249,14 +251,16 @@ smoke test need Docker.
   and amd64v2 builds) clash in an index; leave one out with `exclude-assets`.
 - GitHub Pages lets clients cache every file for 10 minutes. apt and dnf fetch the
   index files by their hash, and the files of the last three builds stay, so a new
-  `InRelease` or `repomd.xml` never meets an old file it lists. Only `repomd.xml` and
-  `repomd.xml.asc` are two files. dnf asks caches for fresh copies of both
-  (`Cache-Control: no-cache`), so it only meets a mismatched pair in the seconds of a
-  deploy. zypper doesn't: behind a caching proxy it can get a new `repomd.xml` with an
-  old signature for up to 10 minutes and skips the repository until then. The `.repo`
-  files set `skip_if_unavailable=1`, so dnf 4 (RHEL 9) also skips only this repository
-  instead of failing for all of them. RPM has no inline-signed `repomd.xml`, and dnf and
-  zypper reject a `repomd.xml.asc` that holds signatures of the old and the new file.
+  `InRelease` or `repomd.xml` never meets an old file it lists. `repomd.xml` and its
+  signature `repomd.xml.asc` are two files, though, which a cache could serve from two
+  builds. So the `.repo` file names a mirror list, and the list points to a snapshot
+  folder that holds one build's `repomd.xml`, signature and metadata and never changes.
+  A cached mirror list points to an earlier snapshot, which stays for three builds:
+  clients get metadata a few minutes old, never a mismatched signature. The mirror list
+  isn't signed; changing it can only point clients to an older signed snapshot, as an
+  old cached `repomd.xml` would. `repodata/` gives up that guarantee, for clients that
+  read it directly. The `.repo` files also set `skip_if_unavailable=1`, so dnf 4 (RHEL 9)
+  skips only this repository when it is unreachable instead of failing for all of them.
 - Every run lists all releases through the API. The token's rate limit is plenty for a
   few hundred releases.
 

@@ -139,9 +139,11 @@ if [[ -n "${deb_images}" && -s "${site}/apt/${id}/Packages" ]]; then
 fi
 
 if [[ -n "${rpm_images}" && -s "${site}/rpm/${id}/repodata/repomd.xml" ]]; then
-  # Only Pages is local: the second baseurl stays https://github.com/<owner>/, where
+  # Only Pages is local: the second mirror stays https://github.com/<owner>/, where
   # zypper goes after the 404 on Pages, as it does with the published .repo.
-  sed "s#${pages_url}/#${local_url}/pages/#g" "${site}/rpm/${id}.repo" >"${work}/${id}.repo"
+  sed "s#${pages_url}/#${local_url}/pages/#g" "${site}/rpm/${id}/mirrorlist" >"${root}/mirrors/${id}.mirrorlist"
+  sed "s#^mirrorlist=.*#mirrorlist=${local_url}/mirrors/${id}.mirrorlist#; s#${pages_url}/#${local_url}/pages/#g" \
+    "${site}/rpm/${id}.repo" >"${work}/${id}.repo"
   # "<package> <version>-<release>" lines of this architecture, newest first; rpm versions
   # carry no epoch here.
   python3 -I "${script_dir}/rpm-packages.py" "${site}/rpm/${id}/repodata" |
