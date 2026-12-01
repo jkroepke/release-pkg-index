@@ -1,27 +1,91 @@
-# release-pkg-index
+[![GitHub release](https://img.shields.io/github/v/release/jkroepke/release-pkg-index?style=flat-square)](https://github.com/jkroepke/release-pkg-index/releases/latest)
+[![Self-test workflow](https://img.shields.io/github/actions/workflow/status/jkroepke/release-pkg-index/self-test.yaml?branch=main&label=self-test&logo=github&style=flat-square)](https://github.com/jkroepke/release-pkg-index/actions/workflows/self-test.yaml)
+[![License](https://img.shields.io/github/license/jkroepke/release-pkg-index?style=flat-square)](LICENSE)
 
-A GitHub Action that turns the `.deb`, `.rpm` and `.apk` assets of your GitHub releases
-into signed APT, RPM and apk repositories, with every release installable, not only the
-newest.
+## About
 
-Only the indices are published. The packages stay where they are, in the releases:
+GitHub Action that turns the `.deb`, `.rpm` and `.apk` assets of your GitHub releases
+into signed APT, RPM and apk repositories on GitHub Pages, with every release
+installable, not only the newest.
 
-- RPM: the repository metadata lives on GitHub Pages. Every package entry carries an
-  `xml:base` of `https://github.com/<owner>/` and the rest of its release download URL,
-  so dnf downloads it from the release. zypper ignores `xml:base`, gets a 404 on Pages and
-  takes the second mirror of the repository's mirror list, `https://github.com/<owner>/`,
-  which leads to the same URL.
-- APT: a flat repository on Pages whose `Filename:` entries point at the release assets
-  on github.com. apt's `mirror+` method reads it, see [APT](#apt).
-- apk (Alpine 3.23 and newer): an apk v3 index on Pages whose `pkgname-spec` is the
-  release download URL, see [apk](#apk).
+Only the indices go to GitHub Pages: a few kilobytes of metadata per release. The
+packages stay where they are, in the releases, and the repository needs no server of its
+own.
 
-Nothing counts against the GitHub Pages size limits but a few kilobytes of metadata per
-release, and the repository works without a server of its own.
+---
+
+- [Features](#features)
+- [Prerequisites](#prerequisites)
+- [Usage](#usage)
+  - [Workflow](#workflow)
+  - [Several repositories](#several-repositories)
+  - [apk repositories](#apk-repositories)
+  - [Next to other content on GitHub Pages](#next-to-other-content-on-github-pages)
+- [Install from the repositories](#install-from-the-repositories)
+- [Customizing](#customizing)
+  - [Inputs](#inputs)
+  - [Outputs](#outputs)
+- [How it works](#how-it-works)
+  - [What a run does](#what-a-run-does)
+  - [APT](#apt)
+  - [RPM](#rpm)
+  - [apk](#apk)
+  - [Layout of the Pages site](#layout-of-the-pages-site)
+- [Security](#security)
+- [Limits](#limits)
+- [Versioning](#versioning)
+- [Development](#development)
+- [Related](#related)
+- [License](#license)
+
+## Features
+
+- APT (Debian, Ubuntu), RPM (Fedora, RHEL and its rebuilds, Amazon Linux, openSUSE) and
+  apk v3 (Alpine 3.23 and newer) repositories from the same release assets
+- Every release installable, also older ones, back to `min-version`
+- Packages are downloaded from the releases; GitHub Pages holds only the indices
+- Indices signed with your GPG key (APT, RPM) and RSA key (apk)
+- Only new or changed releases are downloaded; unchanged repositories are skipped
+- Smoke test before publishing: installs the newest and the oldest version in containers
+- Pull requests build and test with a throwaway key, without secrets
+- Commits to the Pages branch through the GitHub API, signed by GitHub (Verified)
+- `.sources`, `.repo` and `.list` files, and an optional `index.html` with install
+  instructions
+- Several repositories, also of other owners, on one site
+
+## Prerequisites
+
+1. Releases with `.deb`, `.rpm` or `.apk` assets and tags like `v1.2.3` (see
+   `tag-pattern`).
+2. A GPG key that signs the indices. Store the armored private key as a secret, for
+   example `GPG_PRIVATE_KEY`, and its passphrase as `GPG_PASSPHRASE`:
+
+   ```shell
+   gpg --armor --export-secret-key <fingerprint>
+   ```
+
+   Commit the public key, for example as `packaging/gpg.asc`, so pull request runs can
+   use it without the secret. If your RPMs are signed with another key, put both keys in
+   that file.
+
+3. For `.apk` assets: an RSA key, stored as a secret, for example `APK_PRIVATE_KEY`:
+
+   ```shell
+   openssl genrsa -out key.rsa 4096
+   ```
+
+4. An environment, for example `Publish`, that holds the secrets and that only the default
+   branch can use.
+5. After the first run: turn on GitHub Pages for the `gh-pages` branch, and protect the
+   branch, see [Security](#security).
 
 ## Usage
 
+### Workflow
+
 ```yaml
+name: packages
+
 on:
   # Started by the release workflow with `gh workflow run` once a release is published:
   # a release created with GITHUB_TOKEN starts no workflows.
@@ -50,50 +114,58 @@ jobs:
   # Pull requests build and test with a throwaway key and a read-only token.
   test:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: jkroepke/release-pkg-index@<sha> # v1
+      - name: Build and test the package indices
+        uses: jkroepke/release-pkg-index@v1
         with:
           repositories: jkroepke/openvpn-auth-oauth2
           public-key-file: packaging/gpg.asc
 
   publish:
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     environment: Publish
     permissions:
       contents: write # the gh-pages branch
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: jkroepke/release-pkg-index@<sha> # v1
+      - name: Publish the package indices
+        uses: jkroepke/release-pkg-index@v1
         with:
           repositories: jkroepke/openvpn-auth-oauth2
           publish: true
           force: ${{ inputs.force }}
-          gpg-private-key: ${{ secrets.GPG_KEY }}
-          gpg-passphrase: ${{ secrets.NFPM_PASSPHRASE }}
+          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          gpg-passphrase: ${{ secrets.GPG_PASSPHRASE }}
           gpg-fingerprint: 1F34F95B4F30BC5B06E0D7CC3F619F17002790D8
           public-key-file: packaging/gpg.asc
 ```
 
-Turn on GitHub Pages for the `gh-pages` branch once the first run created it, and
-protect it, see [Security](#security).
+Triggers, secrets, environments and permissions stay in your workflow; the action needs
+no secrets of its own. Pin the action to a commit SHA if your policy asks for it:
+`jkroepke/release-pkg-index@<sha> # v1.2.3`.
 
-Several repositories in one place, for example community builds of several tools. The
-`publish` job of the example above becomes this; the `test` job takes the same
-`repositories`, `rpm-priority` and `site-files`, without `publish` and the secrets:
+### Several repositories
+
+Community builds of several tools in one place. The `publish` job of the
+[workflow](#workflow) becomes this; the `test` job takes the same `repositories`,
+`rpm-priority` and `site-files`, without `publish` and the secrets:
 
 ```yaml
-      - uses: jkroepke/release-pkg-index@<sha> # v1
+      - name: Publish the package indices
+        uses: jkroepke/release-pkg-index@v1
         with:
           repositories: |
             podman-container-tools-community/skopeo
@@ -109,8 +181,123 @@ Several repositories in one place, for example community builds of several tools
           public-key-file: packaging/gpg.asc
 ```
 
-Triggers, secrets, environments and permissions stay in your workflow; the action needs
-no secrets of its own.
+The repository names (without the owner) must be unique; they name the repositories on
+the site.
+
+### apk repositories
+
+`.apk` assets need the RSA key when publishing. Leave `apk` out of `formats` if the
+`.apk` assets need no index:
+
+```yaml
+      - name: Publish the package indices
+        uses: jkroepke/release-pkg-index@v1
+        with:
+          repositories: goreleaser/goreleaser
+          publish: true
+          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          gpg-fingerprint: <fingerprint>
+          apk-private-key: ${{ secrets.APK_PRIVATE_KEY }}
+```
+
+### Next to other content on GitHub Pages
+
+With `site-path`, the action owns only that directory of the Pages branch, and the rest
+of the branch, Jekyll included, stays as it is. For the repository `<owner>.github.io`
+the site is served at `https://<owner>.github.io`; set `pages-url` for a custom domain.
+
+```yaml
+        with:
+          repositories: jkroepke/openvpn-auth-oauth2
+          site-path: packages
+          pages-url: https://packages.example.com/packages
+```
+
+## Install from the repositories
+
+With `create-index-page: true` the site gets an `index.html` with these instructions for
+every repository. `<pages>` is the Pages URL, for example
+`https://jkroepke.github.io/release-pkg-index`.
+
+APT (apt 2.3 or newer, Debian 12, Ubuntu 22.04):
+
+```shell
+curl -fsSL <pages>/apt/<repo>.sources |
+  sudo tee /etc/apt/sources.list.d/<repo>.sources
+sudo apt update
+sudo apt install <package>
+```
+
+dnf:
+
+```shell
+sudo curl -fsSL -o /etc/yum.repos.d/<repo>.repo <pages>/rpm/<repo>.repo
+sudo dnf install <package>
+```
+
+zypper:
+
+```shell
+sudo zypper addrepo <pages>/rpm/<repo>.repo
+sudo zypper install <package>
+```
+
+apk (Alpine 3.23 and newer):
+
+```shell
+wget -O /etc/apk/keys/<owner>.rsa.pub <pages>/apk/<owner>.rsa.pub
+wget -O /etc/apk/repositories.d/<repo>.list <pages>/apk/<repo>.list
+apk add <package>
+```
+
+## Customizing
+
+### Inputs
+
+The following inputs can be used as `step.with` keys.
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `repositories` | List | (required) | `owner/repo` entries, separated by whitespace or newlines. The repository names must be unique. |
+| `publish` | Bool | `false` | `true` publishes. Anything else builds and tests with a throwaway key. |
+| `force` | Bool | `false` | `true` rebuilds every index and drops the per-release caches, so every package is downloaded again. Runs that do not publish always rebuild, from the caches. |
+| `gpg-private-key` | String | | Armored private key that signs the indices. Needed when publishing. |
+| `gpg-passphrase` | String | | Its passphrase. |
+| `gpg-fingerprint` | String | | Fingerprint of the signing key. Needed when publishing. |
+| `public-key-file` | String | export of the signing key | Public key file published as `gpg.asc` and in the `.sources` files. It must hold the keys that sign the indices and the RPMs. Runs that do not publish add it to the throwaway key, so dnf can check the RPM signatures. |
+| `formats` | List | `apt rpm apk` | The indices to build. The index of a format left out leaves the site. |
+| `tag-pattern` | String | `^v[0-9]+\.[0-9]+\.[0-9]+$` | jq regular expression the release tags must match. Drafts and prereleases are always left out. |
+| `min-version` | String | | Oldest tag to index, for example `v1.6.0`, compared with `sort -V`. |
+| `exclude-assets` | String | | jq regular expression; assets whose name matches stay out, for example `_amd64v[0-9]+\.` |
+| `skip-unsigned-rpms` | Bool | `true` | Leaves unsigned RPMs out; the `.repo` files set `gpgcheck=1`. |
+| `rpm-priority` | String | | `priority=` of the `.repo` files, for example `10` to win over the distribution's packages. |
+| `pages-branch` | String | `gh-pages` | The branch GitHub Pages serves. |
+| `pages-url` | String | `https://<owner>.github.io/<name>` | URL of the Pages site, for a custom domain. For the repository `<owner>.github.io` the default is `https://<owner>.github.io`. `site-path` is added to the default. |
+| `site-path` | String | | Directory on the Pages branch that the action owns, for example `packages`, when the branch serves other content too. Empty: the whole branch, and the action writes a `.nojekyll` file. With a `site-path` it leaves Jekyll alone; Jekyll copies these files unchanged. |
+| `site-files` | String | | Directory whose content is copied to `site-path`, for example an `index.html`. |
+| `create-index-page` | Bool | `false` | `true` writes an `index.html` with install instructions for each repository and format, copy buttons, and the signing keys. A `site-files` `index.html` wins. |
+| `smoke-test` | Bool | `true` | Installs every rebuilt repository's packages in containers. |
+| `smoke-test-deb-images` | List | `docker.io/library/debian:trixie` | Images for the APT test. Empty skips it. |
+| `smoke-test-rpm-images` | List | `registry.fedoraproject.org/fedora:43` | Images for the RPM test, with dnf or zypper (for example `docker.io/opensuse/leap:15.6`). Empty skips it. |
+| `smoke-test-apk-images` | List | `docker.io/library/alpine:3.23` | Images for the apk test. Empty skips it. |
+| `smoke-test-command` | String | `"$PACKAGE" --version` | Command run after each install. Empty runs nothing. |
+| `apk-private-key` | String | | RSA private key (PEM, no passphrase) that signs the apk indices. Needed when publishing a repository with `.apk` assets. |
+| `apk-key-name` | String | `<owner>.rsa.pub` | Filename of the apk public key on the site. |
+| `apk-image` | String | `alpine:3.23` (pinned) | Image with apk-tools 3 that builds the apk indices. |
+| `token` | String | `${{ github.token }}` | For the API and the Pages branch. |
+
+### Outputs
+
+| Name | Type | Description |
+| --- | --- | --- |
+| `changed` | String | The repository names that were rebuilt, separated by spaces |
+| `site` | String | The path of the built site |
+
+The action runs on Ubuntu runners. It installs `apt-utils`, `createrepo-c`, `rpm`, `jq`,
+`xz-utils`, `zstd`, `gnupg`, `openssl`, `python3`, `curl` and `git` if they are missing.
+apk indices and the smoke test need Docker.
+
+## How it works
 
 ### What a run does
 
@@ -127,10 +314,59 @@ no secrets of its own.
    for GitHub Pages; the packages still come from the real release assets.
 5. With `publish: true`: commits the changes to the Pages branch through the GitHub API
    (`createCommitOnBranch`), so GitHub signs each commit and it shows as Verified. A
-   large change, like the first run over many releases, becomes several commits, with
-   the index files that point to the others in the last one. The commits fail if the
-   branch moved since the checkout.
+   change of more than 10 MB becomes several commits, with the index files that point to
+   the others in the last one. The commits fail if the branch moved since the checkout.
 6. Removes the key.
+
+### APT
+
+apt resolves a flat repository's `Filename:` relative to the repository URI and can't
+take it from a different host, and GitHub Pages can't redirect. So the `.sources` file
+uses apt's [`mirror+`](https://manpages.debian.org/trixie/apt/apt-transport-mirror.1.en.html)
+method: `apt/<repo>/mirrors.txt` lists Pages as `type:index` and github.com as
+`type:deb`, and apt reads the index from Pages and the packages from the releases.
+Tested with apt 2.0 (Ubuntu 20.04) and newer.
+
+The `Release` file sets `Acquire-By-Hash: yes`, which flat repositories support too: apt
+fetches `Packages.xz` as `by-hash/SHA512/<hash>`, a file that never changes, so a cached
+old `Packages` can't meet a new `InRelease`.
+
+The `type:deb` URI is `https://github.com/<owner>/` when the packaged repository has the
+owner of the publishing repository, and `https://github.com/` otherwise.
+
+The `.sources` files carry the key inline in `Signed-By:`, which needs apt 2.3 or newer
+(Debian 12, Ubuntu 22.04). Older systems can put the key in a keyring file instead.
+
+### RPM
+
+The repository metadata lives on GitHub Pages. Every package entry carries an `xml:base`
+of `https://github.com/<owner>/` and the rest of its release download URL, so dnf
+downloads it from the release. zypper ignores `xml:base`, gets a 404 on Pages and takes
+the second mirror of the repository's mirror list, `https://github.com/<owner>/`, which
+leads to the same URL.
+
+The `.repo` file refers to a mirror list instead of a `baseurl`. The list points to a
+snapshot folder that holds one build's `repomd.xml`, its signature and the metadata, and
+never changes. Tested with Fedora 43, Rocky Linux 9, Amazon Linux 2027, openSUSE Leap
+15.6 and Tumbleweed.
+
+### apk
+
+apk-tools 3 (Alpine 3.23 and newer) can read an index from one place and the packages from
+another: the index's `pkgname-spec` is a URL template with `${name}` and `${version}`.
+The action derives it from the assets, so the release tag and the filenames must follow
+from the package name and version, for example tag `v${version}` and file
+`${name}_${version}_x86_64.apk` (GoReleaser's default). Packages that don't fit, and
+`noarch` packages, are left out with a warning. There is one index per architecture.
+
+The `.list` line points at `.../apk/<repo>/${APK_ARCH}/Packages.adb`; apk fills in the
+architecture. apk v2 (Alpine 3.22 and older) can't use these repositories: its index
+has no place for a download URL.
+
+The indices are signed with an RSA key (`apk-private-key`), not the GPG key. The
+packages themselves need no trusted signature: the signed index pins their hashes.
+`apk mkndx` runs in an Alpine container (`apk-image`). Packages already in the previous
+index are not downloaded again.
 
 ### Layout of the Pages site
 
@@ -154,88 +390,6 @@ Everything is under `site-path` (the root of the branch by default). For each re
 | `gpg.asc` | the public key |
 | `index.html` | install instructions, with `create-index-page` |
 
-## apk
-
-apk-tools 3 (Alpine 3.23 and newer) can read an index from one place and the packages from
-another: the index's `pkgname-spec` is a URL template with `${name}` and `${version}`.
-The action derives it from the assets, so the release tag and the filenames must follow
-from the package name and version, for example tag `v${version}` and file
-`${name}_${version}_x86_64.apk` (GoReleaser's default). Packages that don't fit, and
-`noarch` packages, are left out with a warning. There is one index per architecture.
-
-```sh
-wget -O /etc/apk/keys/<owner>.rsa.pub https://<owner>.github.io/<name>/apk/<owner>.rsa.pub
-wget -O /etc/apk/repositories.d/<repo>.list https://<owner>.github.io/<name>/apk/<repo>.list
-apk add <package>
-```
-
-The `.list` line points at `.../apk/<repo>/${APK_ARCH}/Packages.adb`; apk fills in the
-architecture. apk v2 (Alpine 3.22 and older) can't use these repositories: its index
-has no place for a download URL.
-
-The indices are signed with an RSA key (`apk-private-key`), not the GPG key. Create one
-with `openssl genrsa -out key.rsa 4096`. The packages themselves need no trusted
-signature: the signed index pins their hashes. `apk mkndx` runs in an Alpine container
-(`apk-image`). Packages already in the previous index are not downloaded again.
-
-## APT
-
-apt resolves a flat repository's `Filename:` relative to the repository URI and can't
-take it from a different host, and GitHub Pages can't redirect. So the `.sources` file
-uses apt's [`mirror+`](https://manpages.debian.org/trixie/apt/apt-transport-mirror.1.en.html)
-method: `apt/<repo>/mirrors.txt` lists Pages as `type:index` and github.com as
-`type:deb`, and apt reads the index from Pages and the packages from the releases.
-Tested with apt 2.0 (Ubuntu 20.04) and newer.
-
-The `Release` file sets `Acquire-By-Hash: yes`, which flat repositories support too: apt
-fetches `Packages.xz` as `by-hash/SHA512/<hash>`, a file that never changes, so a cached
-old `Packages` can't meet a new `InRelease`.
-
-The `type:deb` URI is `https://github.com/<owner>/` when the packaged repository has the
-owner of the publishing repository, and `https://github.com/` otherwise.
-
-The `.sources` files carry the key inline in `Signed-By:`, which needs apt 2.3 or newer
-(Debian 12, Ubuntu 22.04). Older systems can put the key in a keyring file instead.
-
-## Inputs
-
-| Input | Default | Description |
-| --- | --- | --- |
-| `repositories` | (required) | `owner/repo` entries, separated by whitespace or newlines. The repository names must be unique. |
-| `publish` | `false` | `true` publishes. Anything else builds and tests with a throwaway key. |
-| `force` | `false` | `true` rebuilds every index and drops the per-release caches, so every package is downloaded again. Runs that do not publish always rebuild, from the caches. |
-| `gpg-private-key` | | Armored private key that signs the indices. Needed when publishing. |
-| `gpg-passphrase` | | Its passphrase. |
-| `gpg-fingerprint` | | Fingerprint of the signing key. Needed when publishing. |
-| `public-key-file` | export of the signing key | Public key file published as `gpg.asc` and in the `.sources` files. It must hold the keys that sign the indices and the RPMs. Runs that do not publish add it to the throwaway key, so dnf can check the RPM signatures. |
-| `tag-pattern` | `^v[0-9]+\.[0-9]+\.[0-9]+$` | jq regular expression the release tags must match. Drafts and prereleases are always left out. |
-| `min-version` | | Oldest tag to index, for example `v1.6.0`, compared with `sort -V`. |
-| `formats` | `apt rpm apk` | The indices to build. The index of a format left out leaves the site, for example `apt rpm` for a repository whose `.apk` assets need no index. |
-| `exclude-assets` | | jq regular expression; assets whose name matches stay out, for example `_amd64v[0-9]+\.` |
-| `skip-unsigned-rpms` | `true` | Leaves unsigned RPMs out; the `.repo` files set `gpgcheck=1`. |
-| `rpm-priority` | | `priority=` of the `.repo` files, for example `10` to win over the distribution's packages. |
-| `pages-branch` | `gh-pages` | The branch GitHub Pages serves. |
-| `pages-url` | `https://<owner>.github.io/<name>` | URL of the Pages site, for a custom domain. For the repository `<owner>.github.io` the default is `https://<owner>.github.io`. `site-path` is added to the default. |
-| `site-path` | | Directory on the Pages branch that the action owns, for example `packages`, when the branch serves other content too. Empty: the whole branch, and the action writes a `.nojekyll` file. With a `site-path` it leaves Jekyll alone; Jekyll copies these files unchanged. |
-| `site-files` | | Directory whose content is copied to `site-path`, for example an `index.html`. |
-| `create-index-page` | `false` | `true` writes an `index.html` with install instructions for each repository and format, copy buttons, and the signing keys. A `site-files` `index.html` wins. |
-| `smoke-test` | `true` | Installs every rebuilt repository's packages in containers. |
-| `smoke-test-deb-images` | `docker.io/library/debian:trixie` | Images for the APT test. Empty skips it. |
-| `smoke-test-rpm-images` | `registry.fedoraproject.org/fedora:43` | Images for the RPM test, with dnf or zypper (for example `docker.io/opensuse/leap:15.6`). Empty skips it. |
-| `smoke-test-apk-images` | `docker.io/library/alpine:3.23` | Images for the apk test. Empty skips it. |
-| `apk-private-key` | | RSA private key (PEM, no passphrase) that signs the apk indices. Needed when publishing a repository with `.apk` assets. |
-| `apk-key-name` | `<owner>.rsa.pub` | Filename of the apk public key on the site. |
-| `apk-image` | `alpine:3.23` (pinned) | Image with apk-tools 3 that builds the apk indices. |
-| `smoke-test-command` | `"$PACKAGE" --version` | Command run after each install. Empty runs nothing. |
-| `token` | `${{ github.token }}` | For the API and the Pages branch. |
-
-Outputs: `changed` (the repository names that were rebuilt) and `site` (the path of the
-built site).
-
-The action runs on Ubuntu runners; it installs `apt-utils`, `createrepo-c`, `rpm`, `jq`,
-`xz-utils`, `zstd`, `gnupg`, `python3`, `curl` and `git` if they are missing. apk indices and the
-smoke test need Docker.
-
 ## Security
 
 - The packages are not copied, but their hashes are in the signed indices, so a release
@@ -245,7 +399,7 @@ smoke test need Docker.
   goes into the next signed index unchecked. Whoever can push to it can get a package
   entry of their choice signed. Protect it with a ruleset that only the publishing
   workflow can push through, and keep pull request runs on a read-only token, as in the
-  [example](#usage).
+  [workflow](#workflow).
 - Keep the signing key in an environment (`Publish` in the example) that only the
   default branch can use.
 - GitHub signs the commits on the Pages branch, also the one that creates it on the
@@ -273,11 +427,23 @@ smoke test need Docker.
 - Every run lists all releases through the API. The token's rate limit is plenty for a
   few hundred releases.
 
+## Versioning
+
+Releases follow [semantic versioning](https://semver.org) and are immutable. The major
+tag, for example `v1`, moves to the newest release of that major version: `@v1` gets
+fixes and new features, never a breaking change.
+
 ## Development
 
 The scripts in `scripts/` run outside of Actions too; see the comment at the top of each.
-`.github/workflows/self-test.yaml` runs the action against
-jkroepke/openvpn-auth-oauth2 and goreleaser/goreleaser, without publishing.
+`.github/workflows/self-test.yaml` runs the action against jkroepke/openvpn-auth-oauth2
+and goreleaser/goreleaser and publishes to a throwaway branch.
+
+Commit messages, and pull request titles for squash merges, follow
+[Conventional Commits](https://www.conventionalcommits.org): `feat:` for a new feature,
+`fix:` for a bugfix, `feat!:` or a `BREAKING CHANGE:` footer for a breaking change.
+After the tests pass on `main`, semantic-release tags and publishes the next version and
+moves the major tag.
 
 ## Related
 
@@ -285,3 +451,7 @@ jkroepke/openvpn-auth-oauth2 and goreleaser/goreleaser, without publishing.
   PyPI index for wheels in GitHub releases.
 - [Reprox](https://github.com/leoherzog/reprox) builds APT and RPM indices from GitHub
   releases on request, as a Cloudflare Worker.
+
+## License
+
+MIT. See [LICENSE](LICENSE) for more details.

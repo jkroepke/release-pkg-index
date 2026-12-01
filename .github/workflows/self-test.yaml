@@ -2,7 +2,8 @@ name: self-test
 
 # Runs the action from this checkout against jkroepke/openvpn-auth-oauth2: it builds the
 # indices of the newest releases with a throwaway key and installs the
-# newest and the oldest of them in Debian, Fedora and Rocky Linux. Nothing is published.
+# newest and the oldest of them in Debian, Fedora and Rocky Linux. Nothing is published,
+# except to a throwaway branch. On main, the release job releases what passed.
 
 on:
   pull_request:
@@ -12,9 +13,10 @@ on:
 
 permissions: {}
 
+# A push to main finishes its run, which may release.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   self-test:
@@ -231,3 +233,50 @@ jobs:
           printf '%s\ttype:deb\n' https://github.com/ | cmp - <(tail -n 1 site/apt/openvpn-auth-oauth2/mirrors.txt)
           grep -q '^Filename: jkroepke/openvpn-auth-oauth2/releases/download/' site/apt/openvpn-auth-oauth2/Packages
           scripts/smoke-test.sh site openvpn-auth-oauth2
+
+  # After the tests on main: semantic-release reads the conventional commit messages
+  # since the last release (feat: a minor, fix: a patch, a "!" or BREAKING CHANGE: a
+  # major version), tags vX.Y.Z and publishes the GitHub release. The release and its tag
+  # are immutable; the major tag (v1) moves to it, so `uses: ...@v1` gets every
+  # compatible release.
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [self-test, apk, publish, other-owner]
+    runs-on: ubuntu-26.04
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    permissions:
+      contents: write # tags and releases
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          npm ci --ignore-scripts
+          npx semantic-release
+
+      - name: Move the major tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(git tag --points-at HEAD --list 'v*.*.*' | sort -V | tail -n 1)"
+          if [[ -z "${tag}" ]]; then
+            echo "no new release"
+            exit 0
+          fi
+          major="${tag%%.*}"
+          git tag --force "${major}" "${tag}"
+          git -c "credential.helper=" \
+            -c "credential.helper=!f() { echo username=x-access-token; echo \"password=\${GH_TOKEN}\"; }; f" \
+            push --force "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "refs/tags/${major}"
+          echo "${major} -> ${tag}"
