@@ -1,0 +1,30 @@
+# Security Policy
+
+## How To Report a Vulnerability
+
+If you think you have found a vulnerability in this repository, please report it to us through coordinated disclosure.
+
+**Please do not report security vulnerabilities through public issues, discussions, or change requests.**
+
+Instead, report it using one of the following ways:
+
+* Contact the [maintainer](mailto:security@jkroepke.de) via email
+* Report a [vulnerability](https://github.com/jkroepke/release-pkg-index/security/advisories/new) directly via private vulnerability reporting on GitHub
+
+Please include as much of the information listed below as you can to help us better understand and resolve the issue:
+
+* The type of issue (e.g., a leaked signing key or token, an index that lets a client install a package that the key did not sign, or script injection through a release or asset name)
+* Affected version(s)
+* Impact of the issue, including how an attacker might exploit the issue
+* Step-by-step instructions to reproduce the issue
+* The location of the affected source code (tag/branch/commit or direct URL)
+* Full paths of source file(s) related to the manifestation of the issue
+* Configuration required to reproduce the issue
+* Log files that are related to this issue (if possible)
+* Proof-of-concept or exploit code (if possible)
+
+This information will help us triage your report more quickly.
+
+## Supported Versions
+
+* Only the latest release is supported. The major tag, for example `v1`, always points to it. A fix will only be provided for the current version. If you are using an older version, please upgrade to the latest release.

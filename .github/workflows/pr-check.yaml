@@ -1,0 +1,51 @@
+name: Validate Pull Request
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - labeled
+      - unlabeled
+      - edited
+
+permissions: {}
+
+jobs:
+  required-labels-missing:
+    name: required labels missing
+    runs-on: ubuntu-26.04
+    steps:
+      - name: check
+        if: >-
+          !contains(github.event.pull_request.labels.*.name, '💥 breaking-change')
+          && !contains(github.event.pull_request.labels.*.name, '✨ enhancement')
+          && !contains(github.event.pull_request.labels.*.name, '🐞 bug')
+          && !contains(github.event.pull_request.labels.*.name, '📖 docs')
+          && !contains(github.event.pull_request.labels.*.name, 'chore')
+          && !contains(github.event.pull_request.labels.*.name, '🛠️ dependencies')
+        run: >-
+          echo One of the following labels is missing on this PR:
+          breaking-change
+          enhancement
+          bug
+          docs
+          dependencies
+          chore
+          && exit 1
+
+  validate-title:
+    name: check title prefix
+    runs-on: ubuntu-26.04
+    steps:
+      # semantic-release reads the squash commit, which takes the PR title.
+      - name: check
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [[ "${PR_TITLE}" =~ ^(feat|fix|docs|chore)(\([^\)]+\))?!?:\ .+ ]]; then
+            exit 0
+          fi
+
+          echo "PR title must start with feat, fix, docs or chore, for example 'fix: ...' or 'feat!: ...'"
+          exit 1

@@ -446,16 +446,9 @@ fixes and new features, never a breaking change.
 
 ## Development
 
-The scripts in `scripts/` run outside of Actions too; see the comment at the top of each.
-`.github/workflows/ci.yaml` lints and runs the action against jkroepke/openvpn-auth-oauth2
-and goreleaser/goreleaser and publishes to a throwaway branch.
-
-Commit messages, and pull request titles for squash merges, follow
-[Conventional Commits](https://www.conventionalcommits.org): `feat:` for a new feature,
-`fix:` for a bugfix, `feat!:` or a `BREAKING CHANGE:` footer for a breaking change.
-After the tests pass on `main`, semantic-release tags and publishes the next version and
-moves the major tag. The `fail` job of the CI workflow fails when any other job failed,
-and is skipped otherwise: it is the one check the branch ruleset requires.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request: it has the
+required checks, the pull request conventions and the AI guidance. Report security
+issues as described in [SECURITY.md](SECURITY.md).
 
 ## Related
 
