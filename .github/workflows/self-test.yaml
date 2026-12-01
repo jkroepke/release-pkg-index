@@ -124,8 +124,9 @@ jobs:
         run: |
           export GNUPGHOME="${RUNNER_TEMP}/key"
           mkdir -m 700 "${GNUPGHOME}"
-          gpg --batch --passphrase '' --quick-gen-key "release-pkg-index self-test" rsa3072 sign 1d
-          fingerprint="$(gpg --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }')"
+          fingerprint="$(gpg --batch --status-fd 1 --passphrase '' \
+            --quick-gen-key "release-pkg-index self-test" rsa3072 sign 1d |
+            awk '$2 == "KEY_CREATED" { print $4 }')"
           {
             echo "fingerprint=${fingerprint}"
             echo "private-key<<EOF"
@@ -170,7 +171,9 @@ jobs:
           # The first commit creates the branch; the first run adds at least two more.
           test "$(wc -l <commits.txt)" -ge 4
           # Every commit but the one that created the branch is signed by GitHub.
-          ! head -n -1 commits.txt | grep -q 'verified=false'
+          if head -n -1 commits.txt | grep -q 'verified=false'; then
+            exit 1
+          fi
           gh api "repos/${GITHUB_REPOSITORY}/contents/rpm/openvpn-auth-oauth2/mirrorlist?ref=${BRANCH}" \
             --jq .content | base64 -d
 
