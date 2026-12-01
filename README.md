@@ -1,6 +1,12 @@
-[![GitHub release](https://img.shields.io/github/v/release/jkroepke/release-pkg-index?style=flat-square)](https://github.com/jkroepke/release-pkg-index/releases/latest)
-[![CI workflow](https://img.shields.io/github/actions/workflow/status/jkroepke/release-pkg-index/ci.yaml?branch=main&label=ci&logo=github&style=flat-square)](https://github.com/jkroepke/release-pkg-index/actions/workflows/ci.yaml)
-[![License](https://img.shields.io/github/license/jkroepke/release-pkg-index?style=flat-square)](LICENSE)
+[![CI](https://github.com/jkroepke/release-pkg-index/actions/workflows/ci.yaml/badge.svg)](https://github.com/jkroepke/release-pkg-index/actions/workflows/ci.yaml)
+[![GitHub license](https://img.shields.io/github/license/jkroepke/release-pkg-index?style=flat&logo=github)](https://github.com/jkroepke/release-pkg-index/blob/main/LICENSE)
+[![Current Release](https://img.shields.io/github/release/jkroepke/release-pkg-index.svg?style=flat&logo=github)](https://github.com/jkroepke/release-pkg-index/releases/latest)
+[![GitHub Repo stars](https://img.shields.io/github/stars/jkroepke/release-pkg-index?style=flat&logo=github)](https://github.com/jkroepke/release-pkg-index/stargazers)
+[![semantic-release](https://img.shields.io/badge/%20%20%F0%9F%93%A6%F0%9F%9A%80-semantic--release-e10079.svg)](https://github.com/semantic-release/semantic-release)
+
+# release-pkg-index
+
+⭐ Don't forget to star this repository! ⭐
 
 ## About
 
@@ -87,15 +93,20 @@ own.
 name: packages
 
 on:
-  # Started by the release workflow with `gh workflow run` once a release is published:
-  # a release created with GITHUB_TOKEN starts no workflows.
+  # A release published in this repository. A release created with GITHUB_TOKEN (for
+  # example by GoReleaser in another workflow) starts no workflows: then create it with a
+  # GitHub App or personal access token, or start this workflow from the release workflow
+  # with `gh workflow run`, or call it there as a reusable workflow (workflow_call).
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       force:
         description: Rebuild every index, also without new releases
         type: boolean
         default: false
-  # A safety net for a missed dispatch; a run without changes ends early.
+  # A safety net for a missed release event, and for the releases of other repositories;
+  # a run without changes ends early.
   schedule:
     - cron: "17 4 * * *"
   pull_request:
@@ -455,4 +466,4 @@ and is skipped otherwise: it is the one check the branch ruleset requires.
 
 ## License
 
-MIT. See [LICENSE](LICENSE) for more details.
+Apache License 2.0. See [LICENSE](LICENSE) for more details.
