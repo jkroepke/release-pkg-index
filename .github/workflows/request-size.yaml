@@ -1,0 +1,63 @@
+name: request-size
+
+# Temporary: finds the largest createCommitOnBranch request GitHub takes. Remove before
+# merging.
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  request-size:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write # the throwaway branch
+    env:
+      BRANCH: self-test/size-${{ github.run_id }}-${{ github.run_attempt }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Send growing commits
+        shell: python
+        run: |
+          import base64, json, os, time, urllib.error, urllib.request
+          repo, branch, token = os.environ["GITHUB_REPOSITORY"], os.environ["BRANCH"], os.environ["GH_TOKEN"]
+          api = os.environ["GITHUB_API_URL"]
+
+          def call(url, body):
+              data = json.dumps(body).encode()
+              req = urllib.request.Request(url, data=data, method="POST", headers={
+                  "Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+              start = time.time()
+              try:
+                  with urllib.request.urlopen(req, timeout=600) as r:
+                      return r.status, json.load(r), len(data), time.time() - start
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read().decode(errors="replace")[:300], len(data), time.time() - start
+
+          _, tree, _, _ = call(f"{api}/repos/{repo}/git/trees", {"tree": [
+              {"path": "README", "mode": "100644", "type": "blob", "content": "size test\n"}]})
+          _, commit, _, _ = call(f"{api}/repos/{repo}/git/commits",
+                                 {"message": "size test", "tree": tree["sha"], "parents": []})
+          head = commit["sha"]
+          call(f"{api}/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": head})
+          mutation = "mutation ($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }"
+          for mb in (10, 20, 30, 40, 50, 60, 75, 90):
+              # Random bytes: incompressible. Several 5 MB files, as an index would be.
+              raw = os.urandom(mb * 1024 * 1024 * 3 // 4)
+              files = [{"path": f"f{mb}-{i}", "contents": base64.b64encode(raw[o:o + 5 * 1024 * 1024]).decode()}
+                       for i, o in enumerate(range(0, len(raw), 5 * 1024 * 1024))]
+              status, out, size, took = call(os.environ["GITHUB_GRAPHQL_URL"], {"query": mutation, "variables": {"input": {
+                  "branch": {"repositoryNameWithOwner": repo, "branchName": branch},
+                  "message": {"headline": f"{mb} MB"}, "expectedHeadOid": head,
+                  "fileChanges": {"additions": files}}}})
+              ok = status == 200 and isinstance(out, dict) and not out.get("errors")
+              print(f"request {size / 1e6:.1f} MB: HTTP {status}, {'ok' if ok else out if isinstance(out, str) else out.get('errors')}, {took:.0f}s", flush=True)
+              if not ok:
+                  break
+              head = out["data"]["createCommitOnBranch"]["commit"]["oid"]
+
+      - name: Delete the branch
+        if: always()
+        run: gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${BRANCH}" || true
