@@ -1,0 +1,145 @@
+name: self-test
+
+# Runs the action from this checkout against jkroepke/openvpn-auth-oauth2: it builds the
+# indices of the newest releases with a throwaway key and installs the
+# newest and the oldest of them in Debian, Fedora and Rocky Linux. Nothing is published.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  self-test:
+    name: action
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: action
+        uses: ./
+        with:
+          repositories: jkroepke/openvpn-auth-oauth2
+          # A few releases keep the run short. openvpn-auth-oauth2 itself needs v1.6.0.
+          min-version: v1.28.0
+          exclude-assets: _amd64v[0-9]+\.
+          create-index-page: true
+          public-key-file: test/openvpn-auth-oauth2.asc
+          # openSUSE: zypper ignores xml:base and falls back to the second baseurl.
+          # Amazon Linux 2027: dnf5 with rpm 6.
+          smoke-test-rpm-images: >-
+            registry.fedoraproject.org/fedora:43
+            docker.io/rockylinux/rockylinux:9
+            docker.io/library/amazonlinux:2027
+            docker.io/opensuse/leap:15.6
+            docker.io/opensuse/tumbleweed
+
+      - name: Check the outputs
+        env:
+          CHANGED: ${{ steps.action.outputs.changed }}
+          SITE: ${{ steps.action.outputs.site }}
+        run: |
+          test "${CHANGED}" = openvpn-auth-oauth2
+          head -n 3 "${SITE}/apt/openvpn-auth-oauth2.sources"
+          cat "${SITE}/apt/openvpn-auth-oauth2/mirrors.txt"
+          printf '%s\ttype:deb\n' https://github.com/jkroepke/ |
+            cmp - <(tail -n 1 "${SITE}/apt/openvpn-auth-oauth2/mirrors.txt")
+          cat "${SITE}/rpm/openvpn-auth-oauth2.repo"
+          test -s "${SITE}/rpm/openvpn-auth-oauth2/repodata/repomd.xml.asc"
+          ls "${SITE}/rpm/openvpn-auth-oauth2/repodata"
+          grep -qx 'mirrorlist=https://.*/rpm/openvpn-auth-oauth2/mirrorlist' "${SITE}/rpm/openvpn-auth-oauth2.repo"
+          snapshot="$(head -n 1 "${SITE}/rpm/openvpn-auth-oauth2/mirrorlist")"
+          test -s "${SITE}/rpm/openvpn-auth-oauth2/snapshots/${snapshot##*/snapshots/}repodata/repomd.xml.asc"
+          grep -q 'dnf install openvpn-auth-oauth2<' "${SITE}/index.html"
+          grep -qx 'Acquire-By-Hash: yes' "${SITE}/apt/openvpn-auth-oauth2/Release"
+          test -f "${SITE}/.nojekyll"
+          grep -q 'zypper addrepo' "${SITE}/index.html"
+
+  # apk v3 against the .apk assets of GoReleaser's own releases. Only x86_64 and aarch64
+  # are indexed, to keep the downloads small.
+  apk:
+    name: action (apk)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: action
+        uses: ./
+        with:
+          repositories: goreleaser/goreleaser
+          # Under a directory of the Pages branch, which keeps Jekyll on.
+          site-path: packages
+          min-version: v2.18.3
+          exclude-assets: ^(?!goreleaser_.*_(x86_64|aarch64)\.apk$)
+          smoke-test-deb-images: ""
+          smoke-test-rpm-images: ""
+          smoke-test-command: goreleaser --version
+
+      - name: Check the outputs
+        env:
+          SITE: ${{ steps.action.outputs.site }}
+        run: |
+          test "$(basename "${SITE}")" = packages
+          test ! -e "${SITE}/../.nojekyll"
+          grep -q '^https://jkroepke.github.io/release-pkg-index/packages/apk/' "${SITE}/apk/goreleaser.list"
+          cat "${SITE}/apk/goreleaser.list"
+          cat "${SITE}/apk/goreleaser/x86_64/pkgname-spec"
+          test -s "${SITE}/apk/goreleaser/x86_64/Packages.adb"
+          test -s "${SITE}/apk/goreleaser/aarch64/Packages.adb"
+          test -s "${SITE}/apk/jkroepke.rsa.pub"
+
+  # The action always publishes from this repository, whose owner is the one of
+  # openvpn-auth-oauth2, so its apt URIs are relative to https://github.com/jkroepke/.
+  # This job runs the scripts as if another owner published the indices, which makes them
+  # relative to https://github.com/.
+  other-owner:
+    name: scripts (other owner)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    env:
+      REPOSITORIES: jkroepke/openvpn-auth-oauth2
+      MIN_VERSION: v1.28.0
+      EXCLUDE_ASSETS: _amd64v[0-9]+\.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils createrepo-c rpm
+
+      - name: Build and test
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PUBLIC_KEY_FILE: test/openvpn-auth-oauth2.asc
+        run: |
+          export GNUPGHOME="${RUNNER_TEMP}/gnupg"
+          # GITHUB_* variables can't be set with env:, only per command.
+          export GITHUB_REPOSITORY=example/packages
+          fingerprint="$(scripts/setup-gpg.sh "${RUNNER_TEMP}/gpg.asc" | sed -n 's/^fingerprint=//p')"
+          mkdir site
+          GPG_FINGERPRINT="${fingerprint}" PUBLIC_KEY="${RUNNER_TEMP}/gpg.asc" scripts/build.sh site
+          head -n 3 site/apt/openvpn-auth-oauth2.sources
+          grep -qx 'URIs: mirror+https://example.github.io/packages/apt/openvpn-auth-oauth2/mirrors.txt' \
+            site/apt/openvpn-auth-oauth2.sources
+          printf '%s\ttype:deb\n' https://github.com/ | cmp - <(tail -n 1 site/apt/openvpn-auth-oauth2/mirrors.txt)
+          grep -q '^Filename: jkroepke/openvpn-auth-oauth2/releases/download/' site/apt/openvpn-auth-oauth2/Packages
+          scripts/smoke-test.sh site openvpn-auth-oauth2

@@ -1,0 +1,466 @@
+#!/usr/bin/env bash
+# Builds APT and RPM indexes for the published releases of one or more GitHub
+# repositories. Packages are never copied: every index entry points at the .deb or .rpm
+# asset of the release it belongs to.
+#
+#   scripts/build.sh <site>
+#
+# <site> is the GitHub Pages site (a checkout of the Pages branch, empty on the first
+# run). For every repository <id> (its name without the owner) it gets:
+#   rpm/<id>/repodata/          the merged RPM repository; each package carries an
+#                               xml:base of its release download URL
+#   rpm/<id>/releases/<tag>/    the RPM metadata of one release (cache)
+#   apt/<id>/releases/<tag>.Packages  the APT stanzas of one release (cache)
+#   apt/<id>/Packages, ...      the APT index (Packages, Packages.xz, Release, InRelease,
+#                               Release.gpg)
+#   apt/<id>/by-hash/SHA512/    Packages and Packages.xz by hash, of the last builds
+#   apt/<id>/mirrors.txt        the mirror list for apt's mirror+ method
+#   apt/<id>.sources, rpm/<id>.repo, gpg.asc
+#   apk/<id>/<arch>/Packages.adb, apk/<id>.list, apk/<key name>  see scripts/apk-index.sh
+#   state/<id>.txt              the settings and release assets the indexes were built
+#                               from
+# A run skips a repository whose release assets and settings did not change. It only
+# downloads the packages of releases it has no metadata for yet: each release's cache
+# carries a key of its asset IDs and the settings that shape it, so a re-uploaded asset
+# (new ID), an asset added later or a changed filter rebuilds that release. A repository
+# that left REPOSITORIES, or a format a repository no longer has, leaves the site.
+#
+# Every APT index is a flat repository whose Filename points at github.com:
+# [<owner>/]<repo>/releases/download/<tag>/<file>.deb, see apt_base. apt can't take a
+# Filename from another host than the index, and GitHub Pages can't redirect, so the
+# .sources file uses apt's mirror+ method: mirrors.txt lists Pages for the index files
+# (type:index) and github.com for the packages (type:deb).
+#
+# Environment:
+#   REPOSITORIES        owner/repo entries, separated by whitespace (required)
+#   GITHUB_REPOSITORY   the repository that publishes the indexes, owner/name (required)
+#   PAGES_URL           URL of the Pages site (default https://<owner>.github.io/<name>,
+#                       https://<owner>.github.io for <owner>.github.io)
+#   TAG_PATTERN         jq regex the release tags must match
+#                       (default ^v[0-9]+\.[0-9]+\.[0-9]+$)
+#   MIN_VERSION         oldest release tag to index, compared with sort -V (optional)
+#   EXCLUDE_ASSETS      jq regex; assets whose name matches stay out (optional)
+#   SKIP_UNSIGNED_RPMS  true (default) leaves unsigned RPMs out, gpgcheck=1 refuses them
+#   RPM_PRIORITY        priority= line of the .repo files (optional)
+#   PUBLIC_KEY          armored public key file to publish as gpg.asc (required)
+#   GPG_FINGERPRINT     key that signs InRelease, Release.gpg and repomd.xml.asc; unset
+#                       builds unsigned indexes
+#   GPG_PASSPHRASE      passphrase of that key
+#   GITHUB_TOKEN        optional, for the GitHub API rate limit
+#   GITHUB_API_URL      default https://api.github.com
+#   APK_KEY, APK_KEY_NAME, APK_IMAGE  for the apk indexes, see scripts/apk-index.sh
+#   FORCE               true rebuilds every repository even if its releases did not change
+#   REFRESH             true also drops the per-release caches and downloads every package
+set -euo pipefail
+# A failure inside $(...) is fatal too, for example a failed API request in releases.
+shopt -s nullglob inherit_errexit
+
+usage="usage: scripts/build.sh <site>"
+site="$(realpath "${1:?${usage}}")"
+# Split on whitespace without globbing: with nullglob a stray * or ? would drop an entry.
+read -r -d '' -a repositories <<<"${REPOSITORIES:?REPOSITORIES is required}" || true
+repository="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+owner="${repository%%/*}"
+name="${repository#*/}"
+# A repository <owner>.github.io is served at the root of the domain.
+if [[ "${name,,}" == "${owner,,}.github.io" ]]; then
+  pages_url="${PAGES_URL:-https://${owner,,}.github.io}"
+else
+  pages_url="${PAGES_URL:-https://${owner,,}.github.io/${name}}"
+fi
+pages_url="${pages_url%/}"
+tag_pattern="${TAG_PATTERN:-^v[0-9]+\\.[0-9]+\\.[0-9]+$}"
+min_version="${MIN_VERSION:-}"
+exclude_assets="${EXCLUDE_ASSETS:-}"
+skip_unsigned_rpms="${SKIP_UNSIGNED_RPMS:-true}"
+rpm_priority="${RPM_PRIORITY:-}"
+public_key="$(realpath "${PUBLIC_KEY:?PUBLIC_KEY is required}")"
+api_url="${GITHUB_API_URL:-https://api.github.com}"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+
+curl_args=(--fail --silent --show-error --location --retry 5 --retry-all-errors)
+api_args=(-H "Accept: application/vnd.github+json")
+if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+  # From a file in the private work directory, so the token is not in curl's arguments.
+  (umask 077 && printf 'Authorization: Bearer %s\n' "${GITHUB_TOKEN}" >"${work}/auth-header")
+  api_args+=(-H "@${work}/auth-header")
+fi
+
+sign() {
+  gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+    --local-user "${GPG_FINGERPRINT}" "$@" <<<"${GPG_PASSPHRASE:-}"
+}
+
+# The key, indented for the Signed-By field of a .sources file.
+signed_by="$(sed 's/^$/./; s/^/    /' "${public_key}")"
+
+# Published releases with a matching tag as "<tag> <asset name> <download url> <asset id>
+# <size>" lines, for the .deb, .rpm and .apk assets, from MIN_VERSION on. Drafts and pre-releases stay
+# out.
+releases() {
+  local repo="$1" page=1 out
+  while :; do
+    if ! out="$(curl "${curl_args[@]}" "${api_args[@]}" \
+      "${api_url}/repos/${repo}/releases?per_page=100&page=${page}")"; then
+      echo "::error::can't list the releases of ${repo} (page ${page})" >&2
+      exit 1
+    fi
+    [[ "$(jq length <<<"${out}")" -gt 0 ]] || break
+    jq -r --arg tags "${tag_pattern}" --arg exclude "${exclude_assets}" '
+      .[] | select(.draft == false and .prerelease == false and (.tag_name | test($tags)))
+      | .tag_name as $tag | .assets[]
+      | select(.state == "uploaded" and (.name | test("\\.(deb|rpm|apk)$")))
+      | select($exclude == "" or (.name | test($exclude) | not))
+      | "\($tag) \(.name) \(.browser_download_url) \(.id) \(.size)"' <<<"${out}"
+    page=$((page + 1))
+  done | sort | while read -r tag rest; do
+    # sort -V puts the older of two versions first.
+    if [[ -z "${min_version}" ]] ||
+      [[ "$(printf '%s\n%s\n' "${min_version}" "${tag}" | sort -V | head -n1)" == "${min_version}" ]]; then
+      echo "${tag} ${rest}"
+    fi
+  done
+}
+
+# The version of what this script writes. Raising it rebuilds every site and drops the
+# per-release caches on the next run, for a change to the indices that existing sites
+# need.
+format=1
+
+# The cache key of one release in one format: the settings that shape its metadata and
+# the IDs of its assets with that extension. A new ID means the asset was uploaded again.
+cache_key() {
+  local tag="$1" ext="$2" assets="$3" extra="$4"
+  echo "format=${format} ${extra}"
+  awk -v tag="${tag}" -v ext="${ext}" '$1 == tag && $2 ~ ("\\." ext "$") { print $2, $4 }' <<<"${assets}"
+}
+
+# Whether the cache with the key file <file> holds <key>. Warns when it was built from
+# other assets of the same release, which happens when an asset was uploaded again (or
+# added later), or a setting changed.
+cache_valid() {
+  local file="$1" key="$2" id="$3" tag="$4" ext="$5"
+  [[ -f "${file}" ]] || return 1
+  [[ "$(cat "${file}")" != "${key}" ]] || return 0
+  echo "::warning::${id} ${tag}: the .${ext} assets or settings changed since the last build, indexing the release again"
+  return 1
+}
+
+# Downloads the assets of one release with the given extension into a directory.
+download() {
+  local tag="$1" ext="$2" dir="$3" assets="$4"
+  mkdir -p "${dir}"
+  # The file takes the asset name: the URL can carry it percent-encoded (a + as %2B), and
+  # the name is what ends up in Filename and the RPM location.
+  awk -v tag="${tag}" -v ext="${ext}" '$1 == tag && $2 ~ ("\\." ext "$") { print $2, $3 }' <<<"${assets}" |
+    while read -r name url; do
+      if ! curl "${curl_args[@]}" -o "${dir}/${name}" "${url}"; then
+        echo "::error::can't download ${url}"
+        exit 1
+      fi
+    done
+}
+
+# apt resolves a flat repository's Filename relative to the URI. The URI is
+# https://github.com/<owner>/ when the repository has the owner of this repository, so the
+# paths stay short and the .sources of earlier single-owner setups keep working, and
+# https://github.com/ otherwise.
+apt_base() {
+  local repo="$1"
+  if [[ "${repo%%/*}" == "${owner}" ]]; then
+    echo "https://github.com/${owner}/"
+  else
+    echo "https://github.com/"
+  fi
+}
+
+# GitHub Pages serves every file with a cache time of 10 minutes, so right after a publish
+# a client can get the new InRelease or repomd.xml and an old file it lists. Files named
+# by their hash never change, so the ones of the last <generations> builds stay:
+#   keep_generations <dir> <file>...
+# records the files (names relative to <dir>) as the newest build in <dir>/generations
+# and deletes the files in <dir> that none of the kept builds lists.
+generations=3
+keep_generations() {
+  local dir="$1" file
+  shift
+  {
+    tail -n "$((generations - 1))" "${dir}/generations" 2>/dev/null || true
+    echo "$*"
+  } >"${work}/generations"
+  mv "${work}/generations" "${dir}/generations"
+  for file in "${dir}"/*; do
+    [[ "${file}" != "${dir}/generations" ]] || continue
+    tr ' ' '\n' <"${dir}/generations" | grep -qxF "${file#"${dir}/"}" || rm -rf "${file}"
+  done
+}
+
+apt_index() {
+  local id="$1" repo="$2" tags="$3" assets="$4"
+  local tag cached key cache="${site}/apt/${id}/releases" dir="${site}/apt/${id}" archs base
+  base="$(apt_base "${repo}")"
+  if [[ "${REFRESH:-false}" == true ]]; then
+    rm -rf "${cache}"
+  fi
+  mkdir -p "${cache}"
+  # The index files of the last build, and of an earlier layout, go.
+  find "${dir}" -mindepth 1 -maxdepth 1 -type f -delete
+  for tag in ${tags}; do
+    cached="${cache}/${tag}.Packages"
+    key="$(cache_key "${tag}" deb "${assets}" "base=${base}")"
+    if [[ -s "${cached}" ]] && cache_valid "${cache}/${tag}.key" "${key}" "${id}" "${tag}" deb; then
+      continue
+    fi
+    rm -f "${cache}/${tag}.key"
+    download "${tag}" deb "${work}/deb/${tag}" "${assets}"
+    # Run in the parent directory, the stanzas get Filename: <tag>/<file>.deb.
+    (cd "${work}/deb" && apt-ftparchive packages "${tag}") |
+      sed "s#^Filename: #Filename: ${repo#"${base#https://github.com/}"}/releases/download/#" \
+        >"${work}/Packages"
+    mv "${work}/Packages" "${cached}"
+    printf '%s\n' "${key}" >"${cache}/${tag}.key"
+    rm -rf "${work}/deb/${tag}"
+  done
+  # Releases that are gone upstream leave the index.
+  for cached in "${cache}"/*.Packages; do
+    tag="$(basename "${cached}" .Packages)"
+    grep -qxF "${tag}" <<<"${tags}" || rm -f "${cached}" "${cache}/${tag}.key"
+  done
+  # apt-ftparchive ends every stanza with an empty line.
+  for tag in ${tags}; do
+    cat "${cache}/${tag}.Packages"
+  done >"${dir}/Packages"
+  xz -9 --keep --force "${dir}/Packages"
+  # apt fetches the index files by their hash (Acquire-By-Hash), the strongest one in
+  # Release. That works for flat repositories too: ./by-hash/SHA512/<hash>.
+  local byhash="${dir}/by-hash/SHA512" hashes=() file hash
+  mkdir -p "${byhash}"
+  for file in Packages Packages.xz; do
+    hash="$(sha512sum "${dir}/${file}" | cut -d' ' -f1)"
+    cp "${dir}/${file}" "${byhash}/${hash}"
+    hashes+=("${hash}")
+  done
+  keep_generations "${byhash}" "${hashes[@]}"
+  archs="$(awk '$1 == "Architecture:" && $2 != "all" { print $2 }' "${dir}/Packages" | sort -u | xargs)"
+  (
+    cd "${dir}"
+    # Only the index files, not releases/ or mirrors.txt.
+    apt-ftparchive \
+      -o "APT::FTPArchive::Release::Origin=${owner}" \
+      -o "APT::FTPArchive::Release::Label=${id}" \
+      -o "APT::FTPArchive::Release::Architectures=${archs}" \
+      -o "APT::FTPArchive::Release::Description=${id} from ${repo}" \
+      -o "APT::FTPArchive::Release::Acquire-By-Hash=yes" \
+      -o "APT::FTPArchive::Release::Default-Patterns=false" \
+      -o "APT::FTPArchive::Release::Patterns::=Packages" \
+      -o "APT::FTPArchive::Release::Patterns::=Packages.xz" \
+      release . >"${work}/Release"
+    mv "${work}/Release" Release
+    if [[ -n "${GPG_FINGERPRINT:-}" ]]; then
+      sign --clearsign -o InRelease Release
+      sign --armor --detach-sign -o Release.gpg Release
+    fi
+  )
+
+  printf '%s/apt/%s/\ttype:index\n%s\ttype:deb\n' "${pages_url}" "${id}" "${base}" \
+    >"${dir}/mirrors.txt"
+  cat >"${site}/apt/${id}.sources" <<EOF
+Types: deb
+URIs: mirror+${pages_url}/apt/${id}/mirrors.txt
+Suites: ./
+Signed-By:
+${signed_by}
+EOF
+}
+
+rpm_repo() {
+  local id="$1" repo="$2" tags="$3" assets="$4"
+  local tag meta key rpm status file dir="${site}/rpm/${id}" base
+  base="$(apt_base "${repo}")"
+  if [[ "${REFRESH:-false}" == true ]]; then
+    rm -rf "${dir}/releases"
+  fi
+  # Caches of the layout before the cache keys.
+  rm -f "${dir}/releases/.layout"
+  mkdir -p "${dir}/releases"
+  for tag in ${tags}; do
+    meta="${dir}/releases/${tag}"
+    # The layout: xml:base and the relative location of each package.
+    key="$(cache_key "${tag}" rpm "${assets}" "layout=${rpm_layout} base=${base} unsigned=${skip_unsigned_rpms}")"
+    if [[ -s "${meta}/repodata/repomd.xml" ]] && cache_valid "${meta}/.key" "${key}" "${id}" "${tag}" rpm; then
+      continue
+    fi
+    rm -rf "${meta}"
+    download "${tag}" rpm "${work}/rpm/${tag}" "${assets}"
+    if [[ "${skip_unsigned_rpms}" == true ]]; then
+      for rpm in "${work}/rpm/${tag}"/*.rpm; do
+        status=0
+        python3 -I "${script_dir}/rpm-signed.py" "${rpm}" || status=$?
+        if [[ "${status}" -gt 1 ]]; then
+          exit 1
+        elif [[ "${status}" -eq 1 ]]; then
+          echo "::warning::${id} ${tag}: ${rpm##*/} is not signed, leaving it out (skip-unsigned-rpms)"
+          rm -f "${rpm}"
+        fi
+      done
+    fi
+    mkdir -p "${meta}"
+    # dnf takes the location from xml:base (the base) and href (the rest of the URL),
+    # zypper ignores xml:base: Pages has no package and answers 404, and zypper takes
+    # the next baseurl of the .repo file, the base.
+    createrepo_c --quiet --no-database --simple-md-filenames \
+      --baseurl "${base}" \
+      --location-prefix "${repo#"${base#https://github.com/}"}/releases/download/${tag}/" \
+      --outputdir "${meta}" "${work}/rpm/${tag}"
+    printf '%s\n' "${key}" >"${meta}/.key"
+    rm -rf "${work}/rpm/${tag}"
+  done
+  for meta in "${dir}/releases"/*/; do
+    tag="$(basename "${meta}")"
+    grep -qxF "${tag}" <<<"${tags}" || rm -rf "${meta}"
+  done
+  local merge=()
+  for tag in ${tags}; do
+    merge+=(--repo "file://${dir}/releases/${tag}/")
+  done
+  rm -rf "${work}/merged"
+  # mergerepo_c keeps each package's xml:base. --all: every version, not only the newest.
+  mergerepo_c --all --no-database --omit-baseurl --outputdir "${work}/merged" "${merge[@]}" >/dev/null
+  # The metadata files are named by their hash; the ones of the last builds stay next to
+  # the new repomd.xml.
+  mkdir -p "${dir}/repodata"
+  local files=()
+  for file in "${work}/merged/repodata"/*; do
+    files+=("${file##*/}")
+    mv "${file}" "${dir}/repodata/"
+  done
+  keep_generations "${dir}/repodata" "${files[@]}"
+  if [[ -n "${GPG_FINGERPRINT:-}" ]]; then
+    sign --armor --detach-sign -o "${dir}/repodata/repomd.xml.asc" "${dir}/repodata/repomd.xml"
+  fi
+  # zypper offers the key at this place when a repository is added by its URL alone,
+  # without the .repo file and its gpgkey.
+  cp "${public_key}" "${dir}/repodata/repomd.xml.key"
+  # For a few minutes after a publish the Pages cache can serve a new repomd.xml with the
+  # old repomd.xml.asc. So the .repo file names a mirror list instead of repodata/: it
+  # points to a snapshot of this build's repodata that never changes, and a cached, older
+  # mirror list to the snapshot of an earlier build, which stays for a few builds.
+  # repodata/ stays for older .repo files and zypper addrepo with the bare URL.
+  local snapshot
+  snapshot="$(sha256sum "${dir}/repodata/repomd.xml" | cut -c1-16)"
+  mkdir -p "${dir}/snapshots/${snapshot}/repodata"
+  for file in "${files[@]}" repomd.xml.asc repomd.xml.key; do
+    if [[ -f "${dir}/repodata/${file}" ]]; then
+      cp "${dir}/repodata/${file}" "${dir}/snapshots/${snapshot}/repodata/"
+    fi
+  done
+  keep_generations "${dir}/snapshots" "${snapshot}"
+  # dnf takes the packages from xml:base; zypper ignores it, gets a 404 from Pages and
+  # tries the next mirror, the base.
+  printf '%s\n' "${pages_url}/rpm/${id}/snapshots/${snapshot}/" "${base}" >"${dir}/mirrorlist"
+  {
+    echo "[${owner}-${id}]"
+    echo "name=${id} from ${owner}"
+    echo "mirrorlist=${pages_url}/rpm/${id}/mirrorlist"
+    echo "enabled=1"
+    echo "gpgcheck=1"
+    echo "repo_gpgcheck=1"
+    # A failing repository doesn't stop dnf 4 from using the others.
+    echo "skip_if_unavailable=1"
+    echo "gpgkey=${pages_url}/gpg.asc"
+    if [[ -n "${rpm_priority}" ]]; then
+      echo "priority=${rpm_priority}"
+    fi
+  } >"${site}/rpm/${id}.repo"
+}
+
+rpm_layout=2
+
+# Repository names become directory names and tags; two owners with the same repository
+# name would share them.
+ids="$(for repo in "${repositories[@]}"; do echo "${repo#*/}"; done)"
+if [[ -n "$(sort <<<"${ids}" | uniq -d)" ]]; then
+  echo "::error::repository names must be unique: $(sort <<<"${ids}" | uniq -d | xargs)"
+  exit 1
+fi
+
+mkdir -p "${site}/state"
+cp "${public_key}" "${site}/gpg.asc"
+
+# A change of a setting that ends up in the indexes rebuilds them.
+settings="# format=${format} apt=mirror pages=${pages_url}"
+settings+=" tags=${tag_pattern} min=${min_version} exclude=${exclude_assets}"
+settings+=" unsigned=${skip_unsigned_rpms} priority=${rpm_priority}"
+settings+=" key=$(sha256sum "${public_key}" | cut -d' ' -f1) rpm-layout=${rpm_layout}"
+if [[ -n "${APK_KEY:-}" ]]; then
+  settings+=" apk-key=$(sha256sum "${APK_KEY}" | cut -d' ' -f1) apk-key-name=${APK_KEY_NAME:-}"
+fi
+
+# Repositories that left REPOSITORIES leave the site.
+for state in "${site}/state"/*.txt; do
+  id="$(basename "${state}" .txt)"
+  grep -qxF "${id}" <<<"${ids}" && continue
+  echo "${id}: no longer in the repositories, removing its indices"
+  rm -rf "${site}/apt/${id}" "${site}/apt/${id}.sources" "${site}/rpm/${id}" "${site}/rpm/${id}.repo" \
+    "${site}/apk/${id}" "${site}/apk/${id}.list" "${state}"
+done
+
+changed=()
+for repo in "${repositories[@]}"; do
+  if [[ ! "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    echo "::error::${repo} is not an owner/repo entry"
+    exit 1
+  fi
+  id="${repo#*/}"
+  assets="$(releases "${repo}")"
+  deb_tags="$(awk '$2 ~ /\.deb$/ { print $1 }' <<<"${assets}" | sort -uV)"
+  rpm_tags="$(awk '$2 ~ /\.rpm$/ { print $1 }' <<<"${assets}" | sort -uV)"
+  apk_tags="$(awk '$2 ~ /\.apk$/ { print $1 }' <<<"${assets}" | sort -uV)"
+  if [[ -z "${deb_tags}" && -z "${rpm_tags}" && -z "${apk_tags}" ]]; then
+    echo "::error::no releases with .deb, .rpm or .apk assets in ${repo}"
+    exit 1
+  fi
+  state="$(printf '%s\n' "${settings}" && awk '{ print $1, $2, $4 }' <<<"${assets}")"
+  if [[ "${FORCE:-false}" != true && -f "${site}/state/${id}.txt" ]] &&
+    [[ "$(cat "${site}/state/${id}.txt")" == "${state}" ]]; then
+    echo "${id}: unchanged"
+    continue
+  fi
+  # A format the repository no longer has leaves the site.
+  if [[ -z "${deb_tags}" ]]; then
+    rm -rf "${site}/apt/${id}" "${site}/apt/${id}.sources"
+  fi
+  if [[ -z "${rpm_tags}" ]]; then
+    rm -rf "${site}/rpm/${id}" "${site}/rpm/${id}.repo"
+  fi
+  if [[ -z "${apk_tags}" ]]; then
+    rm -rf "${site}/apk/${id}" "${site}/apk/${id}.list"
+  fi
+  echo "${id}: building indices for $(wc -w <<<"${deb_tags}") releases with .deb," \
+    "$(wc -w <<<"${rpm_tags}") with .rpm, $(wc -w <<<"${apk_tags}") with .apk"
+  if [[ -n "${deb_tags}" ]]; then
+    apt_index "${id}" "${repo}" "${deb_tags}" "${assets}"
+  fi
+  if [[ -n "${rpm_tags}" ]]; then
+    rpm_repo "${id}" "${repo}" "${rpm_tags}" "${assets}"
+  fi
+  if [[ -n "${apk_tags}" ]]; then
+    if [[ -z "${APK_KEY:-}" ]]; then
+      echo "::error::${repo} has .apk assets: set apk-private-key, or leave them out with exclude-assets"
+      exit 1
+    fi
+    if [[ "${APK_KEY_GIVEN:-true}" != true ]]; then
+      echo "::warning::${repo} has .apk assets and apk-private-key is not set: this run signs with a throwaway key, publishing needs apk-private-key (or exclude-assets)"
+    fi
+    awk '$2 ~ /\.apk$/' <<<"${assets}" >"${work}/apk-assets.txt"
+    PAGES_URL="${pages_url}" "${script_dir}/apk-index.sh" "${site}" "${id}" "${repo}" "${work}/apk-assets.txt"
+  fi
+  printf '%s\n' "${state}" >"${site}/state/${id}.txt"
+  changed+=("${id}")
+done
+
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+  echo "changed=${changed[*]}" >>"${GITHUB_OUTPUT}"
+fi
