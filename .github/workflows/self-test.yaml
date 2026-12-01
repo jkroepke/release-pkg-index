@@ -103,6 +103,83 @@ jobs:
           test -s "${SITE}/apk/goreleaser/aarch64/Packages.adb"
           test -s "${SITE}/apk/jkroepke.rsa.pub"
 
+  # Publishes to a branch of its own, with a throwaway key, through commits that GitHub
+  # signs: a first run whose change is split into several commits, then a second one on
+  # top. The branch is deleted at the end. Pull requests from forks get no write token.
+  publish:
+    name: publish
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write # the self-test branch
+    env:
+      BRANCH: self-test/pages-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create a throwaway key
+        id: key
+        run: |
+          export GNUPGHOME="${RUNNER_TEMP}/key"
+          mkdir -m 700 "${GNUPGHOME}"
+          gpg --batch --passphrase '' --quick-gen-key "release-pkg-index self-test" rsa3072 sign 1d
+          fingerprint="$(gpg --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }')"
+          {
+            echo "fingerprint=${fingerprint}"
+            echo "private-key<<EOF"
+            gpg --armor --export-secret-keys "${fingerprint}"
+            echo "EOF"
+          } >>"${GITHUB_OUTPUT}"
+
+      - name: Publish in several commits
+        uses: ./
+        env:
+          RELEASE_PKG_INDEX_COMMIT_BYTES: "300000"
+        with:
+          repositories: jkroepke/openvpn-auth-oauth2
+          min-version: v1.28.0
+          exclude-assets: _amd64v[0-9]+\.
+          publish: true
+          pages-branch: ${{ env.BRANCH }}
+          smoke-test: false
+          gpg-private-key: ${{ steps.key.outputs.private-key }}
+          gpg-fingerprint: ${{ steps.key.outputs.fingerprint }}
+
+      - name: Publish again
+        uses: ./
+        with:
+          repositories: jkroepke/openvpn-auth-oauth2
+          min-version: v1.28.0
+          exclude-assets: _amd64v[0-9]+\.
+          publish: true
+          force: true
+          pages-branch: ${{ env.BRANCH }}
+          smoke-test: false
+          gpg-private-key: ${{ steps.key.outputs.private-key }}
+          gpg-fingerprint: ${{ steps.key.outputs.fingerprint }}
+
+      - name: Check the commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/commits?sha=${BRANCH}&per_page=100" \
+            --jq '.[] | "\(.sha[:7]) verified=\(.commit.verification.verified) \(.commit.message)"' |
+            tee commits.txt
+          # The first commit creates the branch; the first run adds at least two more.
+          test "$(wc -l <commits.txt)" -ge 4
+          # Every commit but the one that created the branch is signed by GitHub.
+          ! head -n -1 commits.txt | grep -q 'verified=false'
+          gh api "repos/${GITHUB_REPOSITORY}/contents/rpm/openvpn-auth-oauth2/mirrorlist?ref=${BRANCH}" \
+            --jq .content | base64 -d
+
+      - name: Delete the branch
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${BRANCH}" || true
+
   # The action always publishes from this repository, whose owner is the one of
   # openvpn-auth-oauth2, so its apt URIs are relative to https://github.com/jkroepke/.
   # This job runs the scripts as if another owner published the indices, which makes them

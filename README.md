@@ -123,7 +123,11 @@ no secrets of its own.
 4. Smoke test: installs the newest version a container can install and then the oldest
    one, in Debian and Fedora by default, from the new indices. A local server stands in
    for GitHub Pages; the packages still come from the real release assets.
-5. With `publish: true`: pushes the Pages branch in one commit.
+5. With `publish: true`: commits the changes to the Pages branch through the GitHub API
+   (`createCommitOnBranch`), so GitHub signs each commit and it shows as Verified. A
+   large change, like the first run over many releases, becomes several commits, with
+   the index files that point to the others in the last one. The commits fail if the
+   branch moved since the checkout.
 6. Removes the key.
 
 ### Layout of the Pages site
@@ -241,6 +245,9 @@ smoke test need Docker.
   [example](#usage).
 - Keep the signing key in an environment (`Publish` in the example) that only the
   default branch can use.
+- GitHub signs the commits on the Pages branch, so a ruleset can require signed commits.
+  The commit that creates the branch on the first run goes through the REST API and
+  isn't signed; create the branch before you turn that rule on.
 
 ## Limits
 

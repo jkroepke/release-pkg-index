@@ -293,7 +293,7 @@ runs:
         PAGES_BRANCH: ${{ inputs.pages-branch }}
         GH_TOKEN: ${{ inputs.token }}
       run: |
-        "${GITHUB_ACTION_PATH}/scripts/publish.sh" "${RELEASE_PKG_INDEX_SITE}"
+        python3 -I "${GITHUB_ACTION_PATH}/scripts/publish.py" "${RELEASE_PKG_INDEX_BRANCH}"
 
     - name: Remove the signing key
       if: always()
