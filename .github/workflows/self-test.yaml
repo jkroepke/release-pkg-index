@@ -182,7 +182,14 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${BRANCH}" || true
+        run: |
+          # Right after a write the ref can be missing on the replica that answers.
+          for _ in 1 2 3 4 5; do
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${BRANCH}" && exit 0
+            sleep 10
+          done
+          gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCH}" >/dev/null 2>&1 && exit 1
+          exit 0
 
   # The action always publishes from this repository, whose owner is the one of
   # openvpn-auth-oauth2, so its apt URIs are relative to https://github.com/jkroepke/.
