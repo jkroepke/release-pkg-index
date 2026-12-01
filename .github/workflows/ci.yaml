@@ -1,9 +1,10 @@
-name: self-test
+name: ci
 
-# Runs the action from this checkout against jkroepke/openvpn-auth-oauth2: it builds the
-# indices of the newest releases with a throwaway key and installs the
-# newest and the oldest of them in Debian, Fedora and Rocky Linux. Nothing is published,
-# except to a throwaway branch. On main, the release job releases what passed.
+# Lints pull requests and runs the action from this checkout against
+# jkroepke/openvpn-auth-oauth2: it builds the indices of the newest releases with a
+# throwaway key and installs the newest and the oldest of them in Debian, Fedora and Rocky
+# Linux. Nothing is published, except to a throwaway branch. On main, the release job
+# releases what passed.
 
 on:
   pull_request:
@@ -19,6 +20,42 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  super-linter:
+    name: Super Linter
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: "false"
+
+      - name: Lint Code Base
+        uses: super-linter/super-linter/slim@2da136927bd4a73596db63044b504547c62cb854 # v9.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MULTI_STATUS: false
+          LINTER_RULES_PATH: .github/linters
+          GITHUB_ACTIONS_ZIZMOR_CONFIG_FILE: ../../../github/workspace/.github/linters/zizmor.yml
+          ENABLE_GITHUB_ACTIONS_STEP_SUMMARY: true
+          ENABLE_GITHUB_PULL_REQUEST_SUMMARY_COMMENT: false
+          SAVE_SUPER_LINTER_SUMMARY: true
+          VALIDATE_ALL_CODEBASE: false
+          DEFAULT_BRANCH: ${{ github.event.pull_request.base.ref }}
+          VALIDATE_BASH: true
+          VALIDATE_BASH_EXEC: true
+          VALIDATE_EDITORCONFIG: true
+          VALIDATE_GITHUB_ACTIONS: true
+          VALIDATE_GITHUB_ACTIONS_ZIZMOR: true
+          VALIDATE_GITLEAKS: true
+          VALIDATE_JSON: true
+          VALIDATE_NATURAL_LANGUAGE: true
+          VALIDATE_SHELL_SHFMT: true
+          VALIDATE_SPELL_CODESPELL: true
+
   self-test:
     name: action
     runs-on: ubuntu-26.04
@@ -233,6 +270,19 @@ jobs:
           printf '%s\ttype:deb\n' https://github.com/ | cmp - <(tail -n 1 site/apt/openvpn-auth-oauth2/mirrors.txt)
           grep -q '^Filename: jkroepke/openvpn-auth-oauth2/releases/download/' site/apt/openvpn-auth-oauth2/Packages
           scripts/smoke-test.sh site openvpn-auth-oauth2
+
+  # The one check a ruleset requires: it runs, and fails, only when a job before it failed
+  # or was cancelled. A skipped required check counts as passed.
+  fail:
+    if: ${{ cancelled() || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'failure') }}
+    needs: [super-linter, self-test, apk, publish, other-owner]
+    runs-on: ubuntu-26.04
+    permissions: {}
+    steps:
+      - name: Verify that the checks passed
+        run: |
+          echo "Some checks have failed!"
+          exit 1
 
   # After the tests on main: semantic-release reads the conventional commit messages
   # since the last release (feat: a minor, fix: a patch, a "!" or BREAKING CHANGE: a

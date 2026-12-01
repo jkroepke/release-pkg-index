@@ -1,5 +1,5 @@
 [![GitHub release](https://img.shields.io/github/v/release/jkroepke/release-pkg-index?style=flat-square)](https://github.com/jkroepke/release-pkg-index/releases/latest)
-[![Self-test workflow](https://img.shields.io/github/actions/workflow/status/jkroepke/release-pkg-index/self-test.yaml?branch=main&label=self-test&logo=github&style=flat-square)](https://github.com/jkroepke/release-pkg-index/actions/workflows/self-test.yaml)
+[![CI workflow](https://img.shields.io/github/actions/workflow/status/jkroepke/release-pkg-index/ci.yaml?branch=main&label=ci&logo=github&style=flat-square)](https://github.com/jkroepke/release-pkg-index/actions/workflows/ci.yaml)
 [![License](https://img.shields.io/github/license/jkroepke/release-pkg-index?style=flat-square)](LICENSE)
 
 ## About
@@ -436,14 +436,15 @@ fixes and new features, never a breaking change.
 ## Development
 
 The scripts in `scripts/` run outside of Actions too; see the comment at the top of each.
-`.github/workflows/self-test.yaml` runs the action against jkroepke/openvpn-auth-oauth2
+`.github/workflows/ci.yaml` lints and runs the action against jkroepke/openvpn-auth-oauth2
 and goreleaser/goreleaser and publishes to a throwaway branch.
 
 Commit messages, and pull request titles for squash merges, follow
 [Conventional Commits](https://www.conventionalcommits.org): `feat:` for a new feature,
 `fix:` for a bugfix, `feat!:` or a `BREAKING CHANGE:` footer for a breaking change.
 After the tests pass on `main`, semantic-release tags and publishes the next version and
-moves the major tag.
+moves the major tag. The `fail` job of the CI workflow fails when any other job failed,
+and is skipped otherwise: it is the one check the branch ruleset requires.
 
 ## Related
 
