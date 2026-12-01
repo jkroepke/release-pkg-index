@@ -221,7 +221,7 @@ Outputs: `changed` (the repository names that were rebuilt) and `site` (the path
 built site).
 
 The action runs on Ubuntu runners; it installs `apt-utils`, `createrepo-c`, `rpm`, `jq`,
-`xz-utils`, `gnupg`, `python3`, `curl` and `git` if they are missing. apk indices and the
+`xz-utils`, `zstd`, `gnupg`, `python3`, `curl` and `git` if they are missing. apk indices and the
 smoke test need Docker.
 
 ## Security

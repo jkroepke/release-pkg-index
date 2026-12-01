@@ -168,6 +168,7 @@ runs:
         command -v python3 >/dev/null || missing+=(python3)
         command -v curl >/dev/null || missing+=(curl)
         command -v git >/dev/null || missing+=(git)
+        command -v zstd >/dev/null || missing+=(zstd)
         if (( ${#missing[@]} )); then
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "${missing[@]}"

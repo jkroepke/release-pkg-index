@@ -91,6 +91,14 @@ if ! curl --silent --fail --output /dev/null "${local_url}/pages/gpg.asc"; then
   exit 1
 fi
 
+# A smoke test with nothing to install would pass without testing anything.
+no_versions() {
+  if [[ ! -s "${work}/versions" ]]; then
+    echo "::error::${id}: the $1 index has no package for $(uname -m)"
+    exit 1
+  fi
+}
+
 # The containers run the runner's architecture: only its packages and the
 # architecture-independent ones are installable.
 rpm_arch="$(uname -m)"
@@ -117,6 +125,7 @@ if [[ -n "${deb_images}" && -s "${site}/apt/${id}/Packages" ]]; then
     /^$/ { if (a == arch || a == "all") print p, v; p = v = a = "" }
     END { if (a == arch || a == "all") print p, v }' "${site}/apt/${id}/Packages" |
     sort -u | sort -k1,1 -k2,2Vr >"${work}/versions"
+  no_versions APT
   for image in ${deb_images}; do
     echo "::group::${id}: apt in ${image}"
     docker run --rm --network host "${docker_args[@]}" \
@@ -133,18 +142,15 @@ if [[ -n "${rpm_images}" && -s "${site}/rpm/${id}/repodata/repomd.xml" ]]; then
   # Only Pages is local: the second baseurl stays https://github.com/<owner>/, where
   # zypper goes after the 404 on Pages, as it does with the published .repo.
   sed "s#${pages_url}/#${local_url}/pages/#g" "${site}/rpm/${id}.repo" >"${work}/${id}.repo"
-  # "<package> <version>-<release>" lines of this architecture, newest first; rpm versions carry no epoch here.
-  python3 -I - "${site}/rpm/${id}/repodata" "${rpm_arch}" >"${work}/rpm-versions" <<'EOF'
-import glob, gzip, sys, xml.etree.ElementTree as ET
-ns = {"c": "http://linux.duke.edu/metadata/common"}
-for path in glob.glob(sys.argv[1] + "/*primary.xml.gz"):
-    for pkg in ET.parse(gzip.open(path)).getroot().findall("c:package", ns):
-        if pkg.find("c:arch", ns).text not in (sys.argv[2], "noarch"):
-            continue
-        v = pkg.find("c:version", ns)
-        print(pkg.find("c:name", ns).text, v.get("ver") + "-" + v.get("rel"))
-EOF
-  sort -u "${work}/rpm-versions" | sort -k1,1 -k2,2Vr >"${work}/versions"
+  # "<package> <version>-<release>" lines of this architecture, newest first; rpm versions
+  # carry no epoch here.
+  python3 -I "${script_dir}/rpm-packages.py" "${site}/rpm/${id}/repodata" |
+    while read -r package version arch; do
+      if [[ "${arch}" == "${rpm_arch}" || "${arch}" == noarch ]]; then
+        echo "${package} ${version}"
+      fi
+    done | sort -u | sort -k1,1 -k2,2Vr >"${work}/versions"
+  no_versions RPM
   for image in ${rpm_images}; do
     echo "::group::${id}: rpm in ${image}"
     docker run --rm --network host "${docker_args[@]}" \
@@ -165,6 +171,7 @@ if [[ -n "${apk_images}" && -s "${site}/apk/${id}/${apk_arch}/Packages.adb" ]]; 
   awk 'NR == FNR { ids[$1] = 1; next } $1 in ids { print $2, $3 }' \
     "${site}/apk/${id}/${apk_arch}/packages.txt" "${site}/apk/${id}/packages.txt" |
     sort -u | sort -k1,1 -k2,2Vr >"${work}/versions"
+  no_versions apk
   for image in ${apk_images}; do
     echo "::group::${id}: apk in ${image}"
     docker run --rm --network host "${docker_args[@]}" \

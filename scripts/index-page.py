@@ -8,12 +8,11 @@ APK_KEY_NAME (optional).
 """
 
 import glob
-import gzip
 import html
 import os
 import re
+import subprocess
 import sys
-import xml.etree.ElementTree as ET
 
 site = sys.argv[1]
 repositories = os.environ["REPOSITORIES"].split()
@@ -27,6 +26,7 @@ pages = pages.rstrip("/")
 fingerprint = os.environ.get("GPG_FINGERPRINT", "")
 apk_key = os.environ.get("APK_KEY_NAME", "")
 project = "https://github.com/jkroepke/release-pkg-index"
+script_dir = os.path.dirname(os.path.abspath(__file__))
 
 e = html.escape
 
@@ -37,10 +37,11 @@ def packages(repo_id):
     for path in glob.glob(f"{site}/apt/{repo_id}/releases/*.Packages"):
         with open(path) as f:
             names.update(re.findall(r"^Package: (\S+)$", f.read(), re.M))
-    ns = {"c": "http://linux.duke.edu/metadata/common"}
-    for path in glob.glob(f"{site}/rpm/{repo_id}/repodata/*primary.xml.gz"):
-        for pkg in ET.parse(gzip.open(path)).getroot().findall("c:package", ns):
-            names.add(pkg.find("c:name", ns).text)
+    repodata = f"{site}/rpm/{repo_id}/repodata"
+    if os.path.exists(f"{repodata}/repomd.xml"):
+        out = subprocess.run([sys.executable, "-I", f"{script_dir}/rpm-packages.py", repodata],
+                             capture_output=True, text=True, check=True).stdout
+        names.update(line.split()[0] for line in out.splitlines() if line.strip())
     path = f"{site}/apk/{repo_id}/packages.txt"
     if os.path.exists(path):
         with open(path) as f:
