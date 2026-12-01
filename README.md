@@ -248,7 +248,9 @@ smoke test need Docker.
   index files by their hash, and the files of the last three builds stay, so a new
   `InRelease` or `repomd.xml` never meets an old file it lists. Only `repomd.xml` and
   `repomd.xml.asc` are two files: dnf can see a new one with an old signature for up to
-  10 minutes after a publish and refuse the repository until its cache expires.
+  10 minutes after a publish and skip the repository until its cache expires. The `.repo`
+  files set `skip_if_unavailable=1`, so dnf 4 (RHEL 9) skips only this repository instead
+  of failing for all of them.
 - Every run lists all releases through the API. The token's rate limit is plenty for a
   few hundred releases.
 

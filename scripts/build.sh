@@ -334,6 +334,9 @@ rpm_repo() {
     echo "enabled=1"
     echo "gpgcheck=1"
     echo "repo_gpgcheck=1"
+    # For a few minutes after a publish a cache can serve a new repomd.xml with the old
+    # repomd.xml.asc. dnf 4 would then fail for every repository, not only this one.
+    echo "skip_if_unavailable=1"
     echo "gpgkey=${pages_url}/gpg.asc"
     if [[ -n "${rpm_priority}" ]]; then
       echo "priority=${rpm_priority}"
