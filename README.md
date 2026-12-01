@@ -38,11 +38,13 @@ on:
 
 permissions: {}
 
-# Two publishing runs at once would both push the Pages branch, and the second push
-# fails: every run that publishes shares one group. Each pull request gets its own.
+# Two publishing runs at once would both commit to the Pages branch, and the second one
+# fails: every run that publishes shares one group. Each pull request gets its own. A new
+# run cancels the running one: it builds from all releases anyway, and a publish cut short
+# has only added files that nothing points to yet.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   # Pull requests build and test with a throwaway key and a read-only token.
