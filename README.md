@@ -38,11 +38,13 @@ on:
 
 permissions: {}
 
-# Two publishing runs at once would both push the Pages branch, and the second push
-# fails: every run that publishes shares one group. Each pull request gets its own.
+# Two publishing runs at once would both commit to the Pages branch, and the second one
+# fails: every run that publishes shares one group. Each pull request gets its own. A new
+# run cancels the running one: it builds from all releases anyway, and a publish cut short
+# has only added files that nothing points to yet.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   # Pull requests build and test with a throwaway key and a read-only token.
@@ -123,7 +125,11 @@ no secrets of its own.
 4. Smoke test: installs the newest version a container can install and then the oldest
    one, in Debian and Fedora by default, from the new indices. A local server stands in
    for GitHub Pages; the packages still come from the real release assets.
-5. With `publish: true`: pushes the Pages branch in one commit.
+5. With `publish: true`: commits the changes to the Pages branch through the GitHub API
+   (`createCommitOnBranch`), so GitHub signs each commit and it shows as Verified. A
+   large change, like the first run over many releases, becomes several commits, with
+   the index files that point to the others in the last one. The commits fail if the
+   branch moved since the checkout.
 6. Removes the key.
 
 ### Layout of the Pages site
@@ -204,6 +210,7 @@ The `.sources` files carry the key inline in `Signed-By:`, which needs apt 2.3 o
 | `public-key-file` | export of the signing key | Public key file published as `gpg.asc` and in the `.sources` files. It must hold the keys that sign the indices and the RPMs. Runs that do not publish add it to the throwaway key, so dnf can check the RPM signatures. |
 | `tag-pattern` | `^v[0-9]+\.[0-9]+\.[0-9]+$` | jq regular expression the release tags must match. Drafts and prereleases are always left out. |
 | `min-version` | | Oldest tag to index, for example `v1.6.0`, compared with `sort -V`. |
+| `formats` | `apt rpm apk` | The indices to build. The index of a format left out leaves the site, for example `apt rpm` for a repository whose `.apk` assets need no index. |
 | `exclude-assets` | | jq regular expression; assets whose name matches stay out, for example `_amd64v[0-9]+\.` |
 | `skip-unsigned-rpms` | `true` | Leaves unsigned RPMs out; the `.repo` files set `gpgcheck=1`. |
 | `rpm-priority` | | `priority=` of the `.repo` files, for example `10` to win over the distribution's packages. |
@@ -241,6 +248,8 @@ smoke test need Docker.
   [example](#usage).
 - Keep the signing key in an environment (`Publish` in the example) that only the
   default branch can use.
+- GitHub signs the commits on the Pages branch, also the one that creates it on the
+  first run, so a ruleset can require signed commits.
 
 ## Limits
 

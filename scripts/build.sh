@@ -40,6 +40,8 @@
 #                       (default ^v[0-9]+\.[0-9]+\.[0-9]+$)
 #   MIN_VERSION         oldest release tag to index, compared with sort -V (optional)
 #   EXCLUDE_ASSETS      jq regex; assets whose name matches stay out (optional)
+#   FORMATS             the indices to build, of apt, rpm and apk (default all three); a
+#                       format left out leaves the site
 #   SKIP_UNSIGNED_RPMS  true (default) leaves unsigned RPMs out, gpgcheck=1 refuses them
 #   RPM_PRIORITY        priority= line of the .repo files (optional)
 #   PUBLIC_KEY          armored public key file to publish as gpg.asc (required)
@@ -72,6 +74,24 @@ pages_url="${pages_url%/}"
 tag_pattern="${TAG_PATTERN:-^v[0-9]+\\.[0-9]+\\.[0-9]+$}"
 min_version="${MIN_VERSION:-}"
 exclude_assets="${EXCLUDE_ASSETS:-}"
+read -r -d '' -a formats <<<"${FORMATS:-apt rpm apk}" || true
+extensions=()
+for format in "${formats[@]}"; do
+  case "${format}" in
+  apt) extensions+=(deb) ;;
+  rpm | apk) extensions+=("${format}") ;;
+  *)
+    echo "::error::formats: ${format} is none of apt, rpm and apk"
+    exit 1
+    ;;
+  esac
+done
+if [[ "${#extensions[@]}" -eq 0 ]]; then
+  echo "::error::formats is empty"
+  exit 1
+fi
+# The asset names of the formats, as a jq regular expression.
+asset_pattern="\\.($(IFS='|' && echo "${extensions[*]}"))\$"
 skip_unsigned_rpms="${SKIP_UNSIGNED_RPMS:-true}"
 rpm_priority="${RPM_PRIORITY:-}"
 public_key="$(realpath "${PUBLIC_KEY:?PUBLIC_KEY is required}")"
@@ -108,10 +128,10 @@ releases() {
       exit 1
     fi
     [[ "$(jq length <<<"${out}")" -gt 0 ]] || break
-    jq -r --arg tags "${tag_pattern}" --arg exclude "${exclude_assets}" '
+    jq -r --arg tags "${tag_pattern}" --arg exclude "${exclude_assets}" --arg assets "${asset_pattern}" '
       .[] | select(.draft == false and .prerelease == false and (.tag_name | test($tags)))
       | .tag_name as $tag | .assets[]
-      | select(.state == "uploaded" and (.name | test("\\.(deb|rpm|apk)$")))
+      | select(.state == "uploaded" and (.name | test($assets)))
       | select($exclude == "" or (.name | test($exclude) | not))
       | "\($tag) \(.name) \(.browser_download_url) \(.id) \(.size)"' <<<"${out}"
     page=$((page + 1))
@@ -391,7 +411,7 @@ cp "${public_key}" "${site}/gpg.asc"
 
 # A change of a setting that ends up in the indexes rebuilds them.
 settings="# format=${format} apt=mirror pages=${pages_url}"
-settings+=" tags=${tag_pattern} min=${min_version} exclude=${exclude_assets}"
+settings+=" formats=${formats[*]} tags=${tag_pattern} min=${min_version} exclude=${exclude_assets}"
 settings+=" unsigned=${skip_unsigned_rpms} priority=${rpm_priority}"
 settings+=" key=$(sha256sum "${public_key}" | cut -d' ' -f1) rpm-layout=${rpm_layout}"
 if [[ -n "${APK_KEY:-}" ]]; then
@@ -419,7 +439,7 @@ for repo in "${repositories[@]}"; do
   rpm_tags="$(awk '$2 ~ /\.rpm$/ { print $1 }' <<<"${assets}" | sort -uV)"
   apk_tags="$(awk '$2 ~ /\.apk$/ { print $1 }' <<<"${assets}" | sort -uV)"
   if [[ -z "${deb_tags}" && -z "${rpm_tags}" && -z "${apk_tags}" ]]; then
-    echo "::error::no releases with .deb, .rpm or .apk assets in ${repo}"
+    echo "::error::no releases with assets of the formats ${formats[*]} in ${repo}"
     exit 1
   fi
   state="$(printf '%s\n' "${settings}" && awk '{ print $1, $2, $4 }' <<<"${assets}")"
@@ -448,11 +468,11 @@ for repo in "${repositories[@]}"; do
   fi
   if [[ -n "${apk_tags}" ]]; then
     if [[ -z "${APK_KEY:-}" ]]; then
-      echo "::error::${repo} has .apk assets: set apk-private-key, or leave them out with exclude-assets"
+      echo "::error::${repo} has .apk assets: set apk-private-key, or leave apk out of formats"
       exit 1
     fi
     if [[ "${APK_KEY_GIVEN:-true}" != true ]]; then
-      echo "::warning::${repo} has .apk assets and apk-private-key is not set: this run signs with a throwaway key, publishing needs apk-private-key (or exclude-assets)"
+      echo "::warning::${repo} has .apk assets and apk-private-key is not set: this run signs with a throwaway key, publishing needs apk-private-key, or apk left out of formats"
     fi
     awk '$2 ~ /\.apk$/' <<<"${assets}" >"${work}/apk-assets.txt"
     PAGES_URL="${pages_url}" "${script_dir}/apk-index.sh" "${site}" "${id}" "${repo}" "${work}/apk-assets.txt"
