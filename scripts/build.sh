@@ -101,8 +101,11 @@ signed_by="$(sed 's/^$/./; s/^/    /' "${public_key}")"
 releases() {
   local repo="$1" page=1 out
   while :; do
-    out="$(curl "${curl_args[@]}" "${api_args[@]}" \
-      "${api_url}/repos/${repo}/releases?per_page=100&page=${page}")"
+    if ! out="$(curl "${curl_args[@]}" "${api_args[@]}" \
+      "${api_url}/repos/${repo}/releases?per_page=100&page=${page}")"; then
+      echo "::error::can't list the releases of ${repo} (page ${page})"
+      exit 1
+    fi
     [[ "$(jq length <<<"${out}")" -gt 0 ]] || break
     jq -r --arg tags "${tag_pattern}" --arg exclude "${exclude_assets}" '
       .[] | select(.draft == false and .prerelease == false and (.tag_name | test($tags)))
@@ -145,7 +148,10 @@ download() {
   mkdir -p "${dir}"
   awk -v tag="${tag}" -v ext="${ext}" '$1 == tag && $2 ~ ("\\." ext "$") { print $3 }' <<<"${assets}" |
     while read -r url; do
-      curl "${curl_args[@]}" -o "${dir}/${url##*/}" "${url}"
+      if ! curl "${curl_args[@]}" -o "${dir}/${url##*/}" "${url}"; then
+        echo "::error::can't download ${url}"
+        exit 1
+      fi
     done
 }
 

@@ -59,7 +59,10 @@ while read -r _ file url asset_id size; do
     grep "^${asset_id} " "${dir}/packages.txt" >>"${work}/packages.txt"
   else
     mkdir -p "${work}/dl/${asset_id}"
-    curl "${curl_args[@]}" -o "${work}/dl/${asset_id}/${file}" "${url}"
+    if ! curl "${curl_args[@]}" -o "${work}/dl/${asset_id}/${file}" "${url}"; then
+      echo "::error::can't download ${url}"
+      exit 1
+    fi
     echo "${asset_id} dl/${asset_id}/${file}" >>"${work}/new.txt"
   fi
 done <"${assets_file}"
@@ -112,7 +115,10 @@ for arch in ${archs}; do
         mv "${downloaded[0]}" "${work}/ndx/${path}"
       else
         url="$(awk -v id="${asset_id}" '$4 == id { print $3 }' "${assets_file}")"
-        curl "${curl_args[@]}" -o "${work}/ndx/${path}" "${url}"
+        if ! curl "${curl_args[@]}" -o "${work}/ndx/${path}" "${url}"; then
+          echo "::error::can't download ${url}"
+          exit 1
+        fi
       fi
     fi
     args+=("${path}")
