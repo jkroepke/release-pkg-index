@@ -11,13 +11,14 @@ if command -v zypper >/dev/null; then
   ${zypper} refresh
   install() { ${zypper} install --oldpackage "$1"; }
   downgrade() { ${zypper} install --oldpackage "$1"; }
-  remove() { ${zypper} remove "$1"; }
 else
   dnf -y makecache
   install() { dnf -y install "$1"; }
   downgrade() { dnf -y downgrade "$1" || dnf -y install --allowerasing "$1"; }
-  remove() { dnf -y remove "$1"; }
 fi
+# Without the package's scriptlets: they often call systemctl, and a container has no
+# systemd.
+remove() { rpm -e --noscripts --nodeps "$1"; }
 for package in $(cut -d' ' -f1 /versions | uniq); do
   # No awk: the Tumbleweed image has none.
   versions="$(while read -r p v; do if [ "${p}" = "${package}" ]; then echo "${v}"; fi; done </versions)"
