@@ -28,7 +28,8 @@
 #   APK_IMAGE          container image with apk-tools 3
 #   PAGES_URL          URL of the Pages site (required)
 #   GITHUB_SERVER_URL  default https://github.com
-#   REFRESH            true builds the indexes without reusing the previous ones
+#   REFRESH            true builds the indexes without reusing the previous ones or
+#                      packages.txt, and downloads every package
 set -euo pipefail
 shopt -s nullglob inherit_errexit
 
@@ -49,6 +50,10 @@ trap 'rm -rf "${work}"' EXIT
 curl_args=(--fail --silent --show-error --location --retry 5 --retry-all-errors)
 dir="${site}/apk/${id}"
 mkdir -p "${dir}" "${work}/dl" "${work}/ndx"
+# REFRESH drops the cache, so every package is read from its download again.
+if [[ "${REFRESH:-false}" == true ]]; then
+  : >"${dir}/packages.txt"
+fi
 touch "${dir}/packages.txt"
 
 # Metadata of new assets. packages.txt has "<asset id> <name> <version> <arch>" lines.
@@ -95,6 +100,11 @@ for arch_dir in "${dir}"/*/; do
 done
 
 for arch in ${archs}; do
+  # apk-plan.py leaves out other architectures; they would be paths on the site.
+  if [[ ! "${arch}" =~ ^[A-Za-z0-9_]+$ ]]; then
+    echo "::error::${id}: architecture ${arch} is not a plain name"
+    exit 1
+  fi
   spec="$(awk -v a="${arch}" '$1 == "spec" && $2 == a { print $3 }' "${work}/plan.txt")"
   out="${dir}/${arch}"
   mkdir -p "${out}"
