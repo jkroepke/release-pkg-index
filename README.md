@@ -417,7 +417,7 @@ Everything is under `site-path` (the root of the branch by default). For each re
   pushes and deletion, set the repository's default workflow permissions to read, grant
   `contents: write` only to the publishing job, review changes to workflows, and keep
   pull request runs on a read-only token, as in the [workflow](#workflow). A run with
-  `force: true` drops the caches and indexes every release again from its assets.
+  `force: true` drops the caches and rebuilds the indices from the release assets.
 - Keep the signing key in an environment (`Publish` in the example) that only the
   default branch and the release tags can use.
 - GitHub signs the commits on the Pages branch, also the one that creates it on the
