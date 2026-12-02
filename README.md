@@ -390,11 +390,11 @@ Everything is under `site-path` (the root of the branch by default). For each re
 | Path | Content |
 | --- | --- |
 | `apt/<repo>.sources` | deb822 sources file for apt, with the key inline |
-| `apt/<repo>/` | APT index, `by-hash/` (the index files of the last three builds), `mirrors.txt`, per-release cache |
+| `apt/<repo>/` | APT index, `by-hash/SHA512/` (the index files of the last three builds, listed in its `generations` file), `mirrors.txt`, per-release cache |
 | `rpm/<repo>.repo` | repository file for dnf and zypper |
 | `rpm/<repo>/mirrorlist` | The mirror list of the `.repo` file: the newest snapshot, then `https://github.com/<owner>/` |
-| `rpm/<repo>/snapshots/<hash>/repodata/` | The RPM metadata of each of the last three builds, never changed once written |
-| `rpm/<repo>/repodata/` | The newest RPM metadata, with the files of the last three builds, and `repomd.xml.key`, for `zypper addrepo` with the URL and older `.repo` files |
+| `rpm/<repo>/snapshots/<hash>/repodata/` | The RPM metadata of each of the last three builds, never changed once written; `snapshots/generations` lists them |
+| `rpm/<repo>/repodata/` | The newest RPM metadata, with the files of the last three builds (listed in `repodata/generations`), and `repomd.xml.key`, for `zypper addrepo` with the URL and older `.repo` files |
 | `rpm/<repo>/releases/<tag>/` | per-release cache |
 | `apk/<repo>.list` | the line for `/etc/apk/repositories.d/` |
 | `apk/<repo>/<arch>/Packages.adb` | apk v3 index, with caches next to it |
@@ -403,6 +403,7 @@ Everything is under `site-path` (the root of the branch by default). For each re
 | `state/site-files.list` | the files `site-files` added, so the ones removed there leave the site |
 | `gpg.asc` | the public key |
 | `index.html` | install instructions, with `create-index-page` |
+| `.nojekyll` | turns Jekyll off; at the root of the branch, only without `site-path` |
 
 ## Security
 

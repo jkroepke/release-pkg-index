@@ -34,20 +34,24 @@ layout of the Pages site it publishes.
 
 ## Required Checks
 
-Before committing a change, run the linters on the files you changed:
+Before committing a change, run the linters on the files you changed, and the unit tests:
 
 ```shell
-shellcheck scripts/*.sh
-shfmt --diff --indent 2 scripts/*.sh
+shellcheck scripts/*.sh test/*.sh
+shfmt --diff --indent 2 scripts/*.sh test/*.sh
+ruff check --config .github/linters/.ruff.toml scripts test
 codespell
+python3 -m unittest discover --start-directory test
 ```
 
 Each script in [`scripts`](scripts) also runs outside of Actions; see the comment at
 the top of each. [`ci.yaml`](.github/workflows/ci.yaml) runs
 [super-linter](https://github.com/super-linter/super-linter), runs the action
 against real releases of other repositories, installs the packages in containers,
-and publishes to a throwaway branch. The `fail` job of that workflow fails when any
-other job failed, and is skipped otherwise. The branch ruleset requires it, the DCO
+publishes to a throwaway branch, and runs [`test/incremental.sh`](test/incremental.sh),
+which builds one site again and again as the runs after the first one do. On pull
+requests it also shows the release that the squash merge would cut. The `fail` job of
+that workflow fails when any other job failed, and is skipped otherwise. The branch ruleset requires it, the DCO
 check, and the title and label checks of
 [`pr-check.yaml`](.github/workflows/pr-check.yaml).
 

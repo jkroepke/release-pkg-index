@@ -27,4 +27,4 @@ This information will help us triage your report more quickly.
 
 ## Supported Versions
 
-* Only the latest release is supported. The major tag, for example `v1`, always points to it. A fix will only be provided for the current version. If you are using an older version, please upgrade to the latest release.
+* Only the latest release is supported. Its major tag, for example `v1`, moves to every new release of that major version; after the next major version it stays at the last release of the old one, which is no longer supported. A fix will only be provided for the current version. If you are using an older version, please upgrade to the latest release.

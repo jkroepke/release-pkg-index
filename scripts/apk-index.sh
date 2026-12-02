@@ -59,6 +59,7 @@ while read -r _ file url asset_id size; do
     grep "^${asset_id} " "${dir}/packages.txt" >>"${work}/packages.txt"
   else
     mkdir -p "${work}/dl/${asset_id}"
+    echo "${id}: downloading ${file}"
     if ! curl "${curl_args[@]}" -o "${work}/dl/${asset_id}/${file}" "${url}"; then
       echo "::error::can't download ${url}"
       exit 1
@@ -109,18 +110,21 @@ for arch in ${archs}; do
     touch -d @1 "${work}/ndx/previous.adb"
   fi
   args=()
+  reused=0
   while read -r _ asset_id path size; do
     mkdir -p "${work}/ndx/$(dirname "${path}")"
     if [[ "${reuse}" == true ]] && grep -qx "${asset_id}" "${out}/packages.txt"; then
       # Same path and size, older than the previous index: mkndx copies its entry.
       truncate -s "${size}" "${work}/ndx/${path}"
       touch -d @0 "${work}/ndx/${path}"
+      reused=$((reused + 1))
     else
       downloaded=("${work}/dl/${asset_id}"/*)
       if ((${#downloaded[@]})); then
         mv "${downloaded[0]}" "${work}/ndx/${path}"
       else
         url="$(awk -v id="${asset_id}" '$4 == id { print $3 }' "${assets_file}")"
+        echo "${id}: downloading ${url##*/}"
         if ! curl "${curl_args[@]}" -o "${work}/ndx/${path}" "${url}"; then
           echo "::error::can't download ${url}"
           exit 1
@@ -134,7 +138,7 @@ for arch in ${archs}; do
   if [[ "${reuse}" == true ]]; then
     previous=(--index previous.adb)
   fi
-  echo "${id}: apk index for ${arch} with ${#args[@]} packages"
+  echo "${id}: apk index for ${arch} with ${#args[@]} packages, ${reused} from the previous index"
   docker run --rm --network none -v "${work}/ndx:/work" -v "${key}:/key.rsa:ro" -w /work \
     "${image}" apk mkndx --allow-untrusted --sign-key /key.rsa "${previous[@]}" \
     --pkgname-spec "${spec}" --description "${id} from ${repo}" -o new.adb "${args[@]}"

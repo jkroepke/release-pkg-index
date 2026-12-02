@@ -1,0 +1,10 @@
+# ruff, run by super-linter on the Python scripts. Standard library only, Python 3.12+.
+line-length = 100
+target-version = "py312"
+
+[lint]
+select = ["E", "F", "W", "B", "UP", "SIM", "FURB"]
+
+[lint.per-file-ignores]
+# The style sheet of the page is one rule per line.
+"index-page.py" = ["E501"]
