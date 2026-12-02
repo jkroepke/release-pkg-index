@@ -37,6 +37,16 @@ if [[ "${PUBLISH:-false}" == true ]]; then
     exit 1
   fi
   if [[ -n "${PUBLIC_KEY_FILE:-}" ]]; then
+    # Clients check the indexes with this file: without the signing key in it, they
+    # would refuse every index of the site.
+    primary="$(gpg --batch --with-colons --list-secret-keys "${GPG_FINGERPRINT}" |
+      awk -F: '$1 == "fpr" && !seen++ { print $10 }')"
+    published="$(gpg --batch --with-colons --show-keys "${PUBLIC_KEY_FILE}" |
+      awk -F: '$1 == "fpr" { print $10 }')"
+    if ! grep -qxF "${primary}" <<<"${published}"; then
+      echo "::error::public-key-file ${PUBLIC_KEY_FILE} does not hold the signing key ${primary}"
+      exit 1
+    fi
     cp "${PUBLIC_KEY_FILE}" "${out}"
   else
     gpg --batch --armor --export "${GPG_FINGERPRINT}" >"${out}"

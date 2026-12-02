@@ -62,6 +62,15 @@ shopt -s nullglob inherit_errexit
 
 usage="usage: scripts/build.sh <site>"
 site="$(realpath "${1:?${usage}}")"
+# This script never writes a symbolic link, and it would write through one: the site is
+# a checkout of the Pages branch, and whoever can push there could point a link at any
+# file of the runner. The action checks out the branch without links (core.symlinks);
+# site-files can still bring one.
+links="$(find "${site}" -name .git -prune -o -type l -print)"
+if [[ -n "${links}" ]]; then
+  echo "::error::symbolic links on the site, remove them from the Pages branch or from site-files: ${links//$'\n'/ }"
+  exit 1
+fi
 # Split on whitespace without globbing: with nullglob a stray * or ? would drop an entry.
 read -r -d '' -a repositories <<<"${REPOSITORIES:?REPOSITORIES is required}" || true
 repository="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
