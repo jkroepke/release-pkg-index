@@ -121,7 +121,8 @@ outputs:
 runs:
   using: composite
   steps:
-    - id: paths
+    - name: Prepare paths
+      id: paths
       shell: bash
       env:
         PAGES_URL: ${{ inputs.pages-url }}
@@ -156,6 +157,7 @@ runs:
         echo "site=${base}/branch${path:+/${path}}" >> "${GITHUB_OUTPUT}"
 
     - name: Install tools
+      id: install-tools
       shell: bash
       run: |
         missing=()
@@ -181,6 +183,7 @@ runs:
 
     # The published site, with the state of the last run; empty before the first one.
     - name: Check out the Pages branch
+      id: checkout-pages
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.token }}
@@ -203,6 +206,7 @@ runs:
         esac
 
     - name: Set up the signing key
+      id: signing-key
       shell: bash
       env:
         PUBLISH: ${{ inputs.publish }}
@@ -273,6 +277,7 @@ runs:
         fi
 
     - name: Smoke test
+      id: smoke-test
       if: inputs.smoke-test == 'true' && steps.build.outputs.changed != ''
       shell: bash
       env:
@@ -289,6 +294,7 @@ runs:
         done
 
     - name: Publish
+      id: publish
       if: inputs.publish == 'true'
       shell: bash
       env:
@@ -298,6 +304,7 @@ runs:
         python3 -I "${GITHUB_ACTION_PATH}/scripts/publish.py" "${RELEASE_PKG_INDEX_BRANCH}"
 
     - name: Remove the signing key
+      id: remove-signing-key
       if: always()
       shell: bash
       env:
