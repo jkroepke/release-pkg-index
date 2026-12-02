@@ -5,7 +5,7 @@
   "description": "Release tooling of the release-pkg-index action; the action itself needs no Node.js.",
   "license": "Apache-2.0",
   "devDependencies": {
-    "conventional-changelog-conventionalcommits": "9.3.1",
+    "conventional-changelog-conventionalcommits": "10.4.1",
     "semantic-release": "25.0.9"
   }
 }
