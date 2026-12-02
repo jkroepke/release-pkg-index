@@ -6,7 +6,10 @@
     [
       "@semantic-release/commit-analyzer",
       {
-        "preset": "conventionalcommits"
+        "preset": "conventionalcommits",
+        "parserOpts": {
+          "noteKeywords": ["RELEASE-PKG-INDEX-NO-BREAKING-FOOTER"]
+        }
       }
     ]
   ]

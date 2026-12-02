@@ -70,8 +70,9 @@ state that limitation in the pull request's testing notes.
   next release from the squash commit, so the title follows
   [Conventional Commits](https://www.conventionalcommits.org). Start it with `feat:`
   for a new feature, `fix:` for a bugfix, `docs:` or `chore:`, as required by CI.
-  Use the `!` form, such as `feat!:`, for a breaking change. `feat` and `fix` cut a
-  release, `docs` and `chore` don't. Write the rest as a concise description of the
+  Use the `!` form, such as `feat!:`, for a breaking change, together with the
+  `💥 breaking-change` label; a `BREAKING CHANGE:` line in the description is not
+  read. `feat` and `fix` cut a release, `docs` and `chore` don't. Write the rest as a concise description of the
   user-visible change: GitHub publishes the titles in the release notes.
 - **Labels**: Every pull request needs one of the labels `💥 breaking-change`,
   `✨ enhancement`, `🐞 bug`, `📖 docs`, `🛠️ dependencies` or `chore`. The release

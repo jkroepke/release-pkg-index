@@ -42,10 +42,19 @@ jobs:
       - name: check
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
+          BREAKING: ${{ contains(github.event.pull_request.labels.*.name, '💥 breaking-change') }}
         run: |
-          if [[ "${PR_TITLE}" =~ ^(feat|fix|docs|chore)(\([^\)]+\))?!?:\ .+ ]]; then
-            exit 0
+          if [[ ! "${PR_TITLE}" =~ ^(feat|fix|docs|chore)(\([^\)]+\))?(!?):\ .+ ]]; then
+            echo "PR title must start with feat, fix, docs or chore, for example 'fix: ...' or 'feat!: ...'"
+            exit 1
           fi
-
-          echo "PR title must start with feat, fix, docs or chore, for example 'fix: ...' or 'feat!: ...'"
-          exit 1
+          # Only the "!" makes a major version, and only the label puts the pull request
+          # under the breaking changes of the release notes: they go together.
+          if [[ "${BREAKING}" == true && -z "${BASH_REMATCH[3]}" ]]; then
+            echo "The PR has the breaking-change label: mark the title with '!', for example 'feat!: ...'"
+            exit 1
+          fi
+          if [[ "${BREAKING}" != true && -n "${BASH_REMATCH[3]}" ]]; then
+            echo "The PR title has a '!': add the breaking-change label, or remove the '!'"
+            exit 1
+          fi

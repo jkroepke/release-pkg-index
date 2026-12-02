@@ -357,6 +357,10 @@ jobs:
 
       # semantic-release only tags: the conventionalcommits preset picks the version from
       # the squash commits, and understands feat!:, which the angular preset ignores.
+      # Only the "!" of the title makes a major version: a squash commit carries the pull
+      # request description, where the preset would read any line that starts with
+      # "BREAKING CHANGE", or "breaking change", as one. .releaserc.json turns that off
+      # with a note keyword that no description holds.
       - name: Tag
         env:
           GITHUB_TOKEN: ${{ github.token }}

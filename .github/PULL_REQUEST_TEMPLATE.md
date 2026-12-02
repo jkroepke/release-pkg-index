@@ -20,6 +20,7 @@ Complete these before marking the PR as `ready to review`:
 
 - [ ] Every commit is signed off (`git commit -s`, [DCO](https://developercertificate.org/))
 - [ ] The PR title starts with `feat`, `fix`, `docs` or `chore` and has a summary of the changes
+- [ ] A breaking change has `!` in the title, such as `feat!:`, and the label `💥 breaking-change`
 - [ ] The PR has one of the labels `💥 breaking-change`, `✨ enhancement`, `🐞 bug`, `📖 docs`, `🛠️ dependencies` or `chore`
 - [ ] The PR body has a summary to reflect any significant (and particularly user-facing) changes introduced by this PR
 - [ ] If AI tools helped, the PR description says so (see [AI Guidance](https://github.com/jkroepke/release-pkg-index/blob/main/CONTRIBUTING.md#ai-guidance))
