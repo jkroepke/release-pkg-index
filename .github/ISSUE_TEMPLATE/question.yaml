@@ -1,0 +1,51 @@
+name: ❓ Question
+description: Something is not clear.
+labels: [ ❓ question ]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before you submit this issue, please make sure you have read the documentation and searched for similar issues.
+        If you have done that, please fill out the template below.
+
+  - type: textarea
+    attributes:
+      label: Question
+      description: What would you like to know?
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Environment
+      description: |
+        examples:
+        - **release-pkg-index Version**: v1.0.0
+        - **Runner**: ubuntu-26.04
+        - **Client distribution and package manager**: Fedora 43, dnf5
+      value: |
+        - release-pkg-index Version:
+        - Runner:
+        - Client distribution and package manager:
+    validations:
+      required: false
+
+  - type: textarea
+    attributes:
+      label: Workflow
+      description: |
+        The workflow, or the step that uses release-pkg-index. Remove secrets.
+      render: yaml
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: documentation
+    attributes:
+      label: Preflight Checklist
+      options:
+        - required: true
+          #language=markdown
+          label: |
+            I could not find a solution in the [documentation](https://github.com/jkroepke/release-pkg-index#readme),
+            the existing issues or discussions.

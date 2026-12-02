@@ -1,0 +1,56 @@
+name: ✨ Enhancement / Feature / Task
+description: Some feature is missing or incomplete.
+labels: [ ✨ enhancement ]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before you submit this issue, please make sure you have read the documentation and searched for similar issues.
+        If you have done that, please fill out the template below.
+
+  - type: textarea
+    attributes:
+      label: Problem Statement
+      description: Without specifying a solution, describe what the project is missing today.
+      placeholder: |
+        Users of openSUSE can't install the packages without importing the key by hand.
+    validations:
+      required: false
+  - type: textarea
+    attributes:
+      label: Proposed Solution
+      description: Describe the proposed solution to the problem above.
+      placeholder: |
+        - Publish a .repo file with gpgkey= for zypper.
+        - Document the zypper addrepo command in the README.
+    validations:
+      required: false
+  - type: textarea
+    attributes:
+      label: Additional information
+      placeholder: |
+        Links to the documentation of the package manager, or a repository that shows the behavior.
+    validations:
+      required: false
+  - type: textarea
+    attributes:
+      label: Acceptance Criteria
+      placeholder: |
+        - [ ] As a user, I can add the repository with one command.
+        - [ ] The smoke test covers the new behavior.
+        - [ ] Defaults are reasonably set.
+        - [ ] New inputs are appropriately documented.
+        - [ ] No breaking change for existing workflows and installed repositories.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: documentation
+    attributes:
+      label: Preflight Checklist
+      options:
+        - required: true
+          #language=markdown
+          label: |
+            I could not find a solution in the [documentation](https://github.com/jkroepke/release-pkg-index#readme),
+            the existing issues or discussions.
