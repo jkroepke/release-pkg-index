@@ -83,6 +83,12 @@ python3 -I "${script_dir}/apk-plan.py" "${assets_file}" "${work}/packages.txt" "
   >"${work}/plan.txt"
 
 archs="$(awk '$1 == "spec" { print $2 }' "${work}/plan.txt")"
+if [[ -z "${archs}" ]]; then
+  # No index, so no repository line either, and no install instructions that point to one.
+  echo "::warning::${id}: none of the .apk assets fits a download URL template, no apk index"
+  rm -rf "${dir}" "${site}/apk/${id}.list"
+  exit 0
+fi
 for arch_dir in "${dir}"/*/; do
   arch="$(basename "${arch_dir}")"
   grep -qxF "${arch}" <<<"${archs}" || rm -rf "${arch_dir}"

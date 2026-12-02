@@ -1,10 +1,11 @@
 name: ci
 
 # Lints pull requests and runs the action from this checkout against
-# jkroepke/openvpn-auth-oauth2: it builds the indices of the newest releases with a
-# throwaway key and installs the newest and the oldest of them in Debian, Fedora and Rocky
-# Linux. Nothing is published, except to a throwaway branch. On main, the release job
-# releases what passed.
+# jkroepke/openvpn-auth-oauth2 and goreleaser/goreleaser: it builds the indices of a fixed
+# set of their releases with a throwaway key and installs the newest and the oldest of them
+# in containers. The tag-pattern inputs pin these releases, so the runs don't grow with
+# every upstream release and a new upstream release can't break them. Nothing is
+# published, except to a throwaway branch. On main, the release job releases what passed.
 
 on:
   pull_request:
@@ -70,7 +71,9 @@ jobs:
         uses: ./
         with:
           repositories: jkroepke/openvpn-auth-oauth2
-          # A few releases keep the run short. openvpn-auth-oauth2 itself needs v1.6.0.
+          # A few releases keep the run short; min-version leaves out the first one.
+          # openvpn-auth-oauth2 itself needs v1.6.0.
+          tag-pattern: ^v(1\.27\.4|1\.28\.0|2\.3\.4)$
           min-version: v1.28.0
           formats: apt rpm
           exclude-assets: _amd64v[0-9]+\.
@@ -93,7 +96,17 @@ jobs:
           test "${CHANGED}" = openvpn-auth-oauth2
           head -n 3 "${SITE}/apt/openvpn-auth-oauth2.sources"
           cat "${SITE}/apt/openvpn-auth-oauth2/mirrors.txt"
-          printf '%s\ttype:deb\n' https://github.com/jkroepke/ |
+          # Relative to the owner when it publishes its own releases; a fork publishes
+          # those of another owner.
+          base="${GITHUB_SERVER_URL}/"
+          if [[ "${GITHUB_REPOSITORY_OWNER}" == jkroepke ]]; then
+            base+="jkroepke/"
+          fi
+          grep -c '^Package:' "${SITE}/apt/openvpn-auth-oauth2/Packages"
+          test -s "${SITE}/apt/openvpn-auth-oauth2/releases/v1.28.0.Packages"
+          test -s "${SITE}/apt/openvpn-auth-oauth2/releases/v2.3.4.Packages"
+          test ! -e "${SITE}/apt/openvpn-auth-oauth2/releases/v1.27.4.Packages"
+          printf '%s\ttype:deb\n' "${base}" |
             cmp - <(tail -n 1 "${SITE}/apt/openvpn-auth-oauth2/mirrors.txt")
           cat "${SITE}/rpm/openvpn-auth-oauth2.repo"
           test -s "${SITE}/rpm/openvpn-auth-oauth2/repodata/repomd.xml.asc"
@@ -124,7 +137,7 @@ jobs:
           repositories: goreleaser/goreleaser
           # Under a directory of the Pages branch, which keeps Jekyll on.
           site-path: packages
-          min-version: v2.18.3
+          tag-pattern: ^v2\.(18\.3|20\.3)$
           exclude-assets: ^(?!goreleaser_.*_(x86_64|aarch64)\.apk$)
           smoke-test-deb-images: ""
           smoke-test-rpm-images: ""
@@ -136,32 +149,42 @@ jobs:
         run: |
           test "$(basename "${SITE}")" = packages
           test ! -e "${SITE}/../.nojekyll"
-          grep -q '^https://jkroepke.github.io/release-pkg-index/packages/apk/' "${SITE}/apk/goreleaser.list"
+          pages="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}"
+          grep -qF "${pages}/packages/apk/" "${SITE}/apk/goreleaser.list"
           cat "${SITE}/apk/goreleaser.list"
           cat "${SITE}/apk/goreleaser/x86_64/pkgname-spec"
           test -s "${SITE}/apk/goreleaser/x86_64/Packages.adb"
           test -s "${SITE}/apk/goreleaser/aarch64/Packages.adb"
           test -s "${SITE}/apk/jkroepke.rsa.pub"
 
-  # Publishes to a branch of its own, with a throwaway key, through commits that GitHub
+  # Publishes to a branch of its own, with throwaway keys, through commits that GitHub
   # signs: a first run whose change is split into several commits, then a second one on
-  # top. The branch is deleted at the end. Pull requests from forks get no write token.
+  # top. With an apk repository, so apk-private-key is used as when publishing. The branch
+  # is deleted at the end. Pull requests from forks and from Dependabot get no write token
+  # and skip this job.
   publish:
     name: publish
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]')
     runs-on: ubuntu-26.04
     permissions:
       contents: write # the self-test branch
     env:
       BRANCH: self-test/pages-${{ github.run_id }}-${{ github.run_attempt }}
+      TAG_PATTERN: ^v(1\.28\.0|2\.3\.4|2\.20\.3)$
+      EXCLUDE_ASSETS: _amd64v[0-9]+\.|^goreleaser(?!_.*_x86_64\.apk$)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Create a throwaway key
+      - name: Create throwaway keys
         id: key
         run: |
+          openssl genrsa -out "${RUNNER_TEMP}/apk.rsa" 2048 2>/dev/null
+          openssl rsa -in "${RUNNER_TEMP}/apk.rsa" -pubout -out "${RUNNER_TEMP}/apk.rsa.pub" 2>/dev/null
           export GNUPGHOME="${RUNNER_TEMP}/key"
           mkdir -m 700 "${GNUPGHOME}"
           fingerprint="$(gpg --batch --status-fd 1 --passphrase '' \
@@ -172,34 +195,41 @@ jobs:
             echo "private-key<<EOF"
             gpg --armor --export-secret-keys "${fingerprint}"
             echo "EOF"
+            echo "apk-private-key<<EOF"
+            cat "${RUNNER_TEMP}/apk.rsa"
+            echo "EOF"
           } >>"${GITHUB_OUTPUT}"
 
       - name: Publish in several commits
         uses: ./
         env:
-          RELEASE_PKG_INDEX_COMMIT_BYTES: "20000"
+          RELEASE_PKG_INDEX_COMMIT_BYTES: "10000"
         with:
-          repositories: jkroepke/openvpn-auth-oauth2
-          min-version: v1.28.0
-          exclude-assets: _amd64v[0-9]+\.
+          repositories: jkroepke/openvpn-auth-oauth2 goreleaser/goreleaser
+          # Two releases of openvpn-auth-oauth2, one of goreleaser, and of that only the
+          # x86_64 .apk.
+          tag-pattern: ${{ env.TAG_PATTERN }}
+          exclude-assets: ${{ env.EXCLUDE_ASSETS }}
           publish: true
           pages-branch: ${{ env.BRANCH }}
           smoke-test: false
           gpg-private-key: ${{ steps.key.outputs.private-key }}
           gpg-fingerprint: ${{ steps.key.outputs.fingerprint }}
+          apk-private-key: ${{ steps.key.outputs.apk-private-key }}
 
       - name: Publish again
         uses: ./
         with:
-          repositories: jkroepke/openvpn-auth-oauth2
-          min-version: v1.28.0
-          exclude-assets: _amd64v[0-9]+\.
+          repositories: jkroepke/openvpn-auth-oauth2 goreleaser/goreleaser
+          tag-pattern: ${{ env.TAG_PATTERN }}
+          exclude-assets: ${{ env.EXCLUDE_ASSETS }}
           publish: true
           force: true
           pages-branch: ${{ env.BRANCH }}
           smoke-test: false
           gpg-private-key: ${{ steps.key.outputs.private-key }}
           gpg-fingerprint: ${{ steps.key.outputs.fingerprint }}
+          apk-private-key: ${{ steps.key.outputs.apk-private-key }}
 
       - name: Check the commits
         env:
@@ -216,6 +246,13 @@ jobs:
           fi
           gh api "repos/${GITHUB_REPOSITORY}/contents/rpm/openvpn-auth-oauth2/mirrorlist?ref=${BRANCH}" \
             --jq .content | base64 -d
+          # The apk index, signed with apk-private-key, whose public key the site carries.
+          gh api "repos/${GITHUB_REPOSITORY}/contents/apk/goreleaser/x86_64/Packages.adb?ref=${BRANCH}" \
+            --jq .size
+          gh api "repos/${GITHUB_REPOSITORY}/contents/apk/goreleaser.list?ref=${BRANCH}" \
+            --jq .content | base64 -d
+          gh api "repos/${GITHUB_REPOSITORY}/contents/apk/${GITHUB_REPOSITORY_OWNER}.rsa.pub?ref=${BRANCH}" \
+            --jq .content | base64 -d | cmp - "${RUNNER_TEMP}/apk.rsa.pub"
 
       - name: Delete the branch
         if: always()
@@ -241,7 +278,7 @@ jobs:
       contents: read
     env:
       REPOSITORIES: jkroepke/openvpn-auth-oauth2
-      MIN_VERSION: v1.28.0
+      TAG_PATTERN: ^v(1\.28\.0|2\.3\.4)$
       EXCLUDE_ASSETS: _amd64v[0-9]+\.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

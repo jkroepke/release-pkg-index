@@ -23,13 +23,15 @@
 # downloads the packages of releases it has no metadata for yet: each release's cache
 # carries a key of its asset IDs and the settings that shape it, so a re-uploaded asset
 # (new ID), an asset added later or a changed filter rebuilds that release. A repository
-# that left REPOSITORIES, or a format a repository no longer has, leaves the site.
+# that left REPOSITORIES, or a format a repository no longer has, leaves the site, and so
+# does a repository without matching releases, with a warning (unless no repository has
+# any, which fails).
 #
-# Every APT index is a flat repository whose Filename points at github.com:
+# Every APT index is a flat repository whose Filename points at the GitHub server:
 # [<owner>/]<repo>/releases/download/<tag>/<file>.deb, see apt_base. apt can't take a
 # Filename from another host than the index, and GitHub Pages can't redirect, so the
 # .sources file uses apt's mirror+ method: mirrors.txt lists Pages for the index files
-# (type:index) and github.com for the packages (type:deb).
+# (type:index) and the GitHub server for the packages (type:deb).
 #
 # Environment:
 #   REPOSITORIES        owner/repo entries, separated by whitespace (required)
@@ -50,6 +52,7 @@
 #   GPG_PASSPHRASE      passphrase of that key
 #   GITHUB_TOKEN        optional, for the GitHub API rate limit
 #   GITHUB_API_URL      default https://api.github.com
+#   GITHUB_SERVER_URL   default https://github.com, the host of the release downloads
 #   APK_KEY, APK_KEY_NAME, APK_IMAGE  for the apk indexes, see scripts/apk-index.sh
 #   FORCE               true rebuilds every repository even if its releases did not change
 #   REFRESH             true also drops the per-release caches and downloads every package
@@ -96,6 +99,8 @@ skip_unsigned_rpms="${SKIP_UNSIGNED_RPMS:-true}"
 rpm_priority="${RPM_PRIORITY:-}"
 public_key="$(realpath "${PUBLIC_KEY:?PUBLIC_KEY is required}")"
 api_url="${GITHUB_API_URL:-https://api.github.com}"
+server="${GITHUB_SERVER_URL:-https://github.com}"
+server="${server%/}"
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
@@ -184,16 +189,22 @@ download() {
 }
 
 # apt resolves a flat repository's Filename relative to the URI. The URI is
-# https://github.com/<owner>/ when the repository has the owner of this repository, so the
-# paths stay short and the .sources of earlier single-owner setups keep working, and
-# https://github.com/ otherwise.
+# <server>/<owner>/ when the repository has the owner of this repository, so the paths
+# stay short and the .sources of earlier single-owner setups keep working, and <server>/
+# otherwise.
 apt_base() {
   local repo="$1"
   if [[ "${repo%%/*}" == "${owner}" ]]; then
-    echo "https://github.com/${owner}/"
+    echo "${server}/${owner}/"
   else
-    echo "https://github.com/"
+    echo "${server}/"
   fi
+}
+
+# The path of a release download of <repo> below apt_base.
+release_path() {
+  local repo="$1" base="$2"
+  echo "${repo#"${base#"${server}/"}"}/releases/download/"
 }
 
 # GitHub Pages serves every file with a cache time of 10 minutes, so right after a publish
@@ -237,7 +248,7 @@ apt_index() {
     download "${tag}" deb "${work}/deb/${tag}" "${assets}"
     # Run in the parent directory, the stanzas get Filename: <tag>/<file>.deb.
     (cd "${work}/deb" && apt-ftparchive packages "${tag}") |
-      sed "s#^Filename: #Filename: ${repo#"${base#https://github.com/}"}/releases/download/#" \
+      sed "s#^Filename: #Filename: $(release_path "${repo}" "${base}")#" \
         >"${work}/Packages"
     mv "${work}/Packages" "${cached}"
     printf '%s\n' "${key}" >"${cache}/${tag}.key"
@@ -332,7 +343,7 @@ rpm_repo() {
     # the next baseurl of the .repo file, the base.
     createrepo_c --quiet --no-database --simple-md-filenames \
       --baseurl "${base}" \
-      --location-prefix "${repo#"${base#https://github.com/}"}/releases/download/${tag}/" \
+      --location-prefix "$(release_path "${repo}" "${base}")${tag}/" \
       --outputdir "${meta}" "${work}/rpm/${tag}"
     printf '%s\n' "${key}" >"${meta}/.key"
     rm -rf "${work}/rpm/${tag}"
@@ -428,6 +439,7 @@ for state in "${site}/state"/*.txt; do
 done
 
 changed=()
+indexed=0
 for repo in "${repositories[@]}"; do
   if [[ ! "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
     echo "::error::${repo} is not an owner/repo entry"
@@ -439,9 +451,15 @@ for repo in "${repositories[@]}"; do
   rpm_tags="$(awk '$2 ~ /\.rpm$/ { print $1 }' <<<"${assets}" | sort -uV)"
   apk_tags="$(awk '$2 ~ /\.apk$/ { print $1 }' <<<"${assets}" | sort -uV)"
   if [[ -z "${deb_tags}" && -z "${rpm_tags}" && -z "${apk_tags}" ]]; then
-    echo "::error::no releases with assets of the formats ${formats[*]} in ${repo}"
-    exit 1
+    # One repository without packages, for example a new one, doesn't hold up the others.
+    echo "::warning::no releases with assets of the formats ${formats[*]} in ${repo}, leaving it out"
+    if [[ -f "${site}/state/${id}.txt" ]]; then
+      rm -rf "${site}/apt/${id}" "${site}/apt/${id}.sources" "${site}/rpm/${id}" "${site}/rpm/${id}.repo" \
+        "${site}/apk/${id}" "${site}/apk/${id}.list" "${site}/state/${id}.txt"
+    fi
+    continue
   fi
+  indexed=$((indexed + 1))
   state="$(printf '%s\n' "${settings}" && awk '{ print $1, $2, $4 }' <<<"${assets}")"
   if [[ "${FORCE:-false}" != true && -f "${site}/state/${id}.txt" ]] &&
     [[ "$(cat "${site}/state/${id}.txt")" == "${state}" ]]; then
@@ -475,11 +493,17 @@ for repo in "${repositories[@]}"; do
       echo "::warning::${repo} has .apk assets and apk-private-key is not set: this run signs with a throwaway key, publishing needs apk-private-key, or apk left out of formats"
     fi
     awk '$2 ~ /\.apk$/' <<<"${assets}" >"${work}/apk-assets.txt"
-    PAGES_URL="${pages_url}" "${script_dir}/apk-index.sh" "${site}" "${id}" "${repo}" "${work}/apk-assets.txt"
+    PAGES_URL="${pages_url}" GITHUB_SERVER_URL="${server}" \
+      "${script_dir}/apk-index.sh" "${site}" "${id}" "${repo}" "${work}/apk-assets.txt"
   fi
   printf '%s\n' "${state}" >"${site}/state/${id}.txt"
   changed+=("${id}")
 done
+
+if [[ "${indexed}" -eq 0 ]]; then
+  echo "::error::no releases with assets of the formats ${formats[*]} in any repository"
+  exit 1
+fi
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   echo "changed=${changed[*]}" >>"${GITHUB_OUTPUT}"

@@ -1,7 +1,5 @@
 name: Release package index
-description: >-
-  Signed APT, RPM and apk repositories for the .deb, .rpm and .apk assets of GitHub releases. Only the
-  indexes are published; the packages stay in the releases.
+description: Signed APT, RPM and apk repositories on GitHub Pages for the packages of GitHub releases.
 author: jkroepke
 branding:
   icon: package

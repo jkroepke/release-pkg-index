@@ -80,8 +80,11 @@ own.
    openssl genrsa -out key.rsa 4096
    ```
 
-4. An environment, for example `Publish`, that holds the secrets and that only the default
-   branch can use.
+4. An environment, for example `Publish`, that holds the secrets. Under deployment
+   branches and tags, allow the default branch and the release tags, for example `v*`: a
+   `release` event runs on the release tag, so with only the default branch allowed,
+   GitHub refuses the job ("Tag is not allowed to deploy"). Protect those tags with a
+   ruleset, so only maintainers can create them.
 5. After the first run: turn on GitHub Pages for the `gh-pages` branch, and protect the
    branch, see [Security](#security).
 
@@ -408,11 +411,15 @@ Everything is under `site-path` (the root of the branch by default). For each re
   warning).
 - The Pages branch is an input to the signature: the per-release metadata cached there
   goes into the next signed index unchecked. Whoever can push to it can get a package
-  entry of their choice signed. Protect it with a ruleset that only the publishing
-  workflow can push through, and keep pull request runs on a read-only token, as in the
-  [workflow](#workflow).
+  entry of their choice signed, and that includes every workflow of the repository that
+  runs with `contents: write`: a ruleset can't tell the publishing workflow's
+  `GITHUB_TOKEN` from another one's. Protect the branch with a ruleset against force
+  pushes and deletion, set the repository's default workflow permissions to read, grant
+  `contents: write` only to the publishing job, review changes to workflows, and keep
+  pull request runs on a read-only token, as in the [workflow](#workflow). A run with
+  `force: true` drops the caches and rebuilds the indices from the release assets.
 - Keep the signing key in an environment (`Publish` in the example) that only the
-  default branch can use.
+  default branch and the release tags can use.
 - GitHub signs the commits on the Pages branch, also the one that creates it on the
   first run, so a ruleset can require signed commits.
 
