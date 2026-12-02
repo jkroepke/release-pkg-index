@@ -264,9 +264,10 @@ jobs:
           CHANGED_UNCHANGED: ${{ steps.unchanged.outputs.changed }}
           HEAD_BEFORE: ${{ steps.head.outputs.sha }}
         run: |
-          # Only the repository with the new release is rebuilt, and nothing without one,
-          # which commits nothing either.
-          test "${CHANGED_AGAIN}" = openvpn-auth-oauth2
+          # The tag pattern is part of each repository's state, so the second run rebuilds
+          # both (goreleaser from its caches, see test/incremental.sh); a run without a
+          # new release rebuilds nothing and commits nothing.
+          test "${CHANGED_AGAIN}" = "openvpn-auth-oauth2 goreleaser"
           test -z "${CHANGED_UNCHANGED}"
           test "$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCH}" --jq .object.sha)" = "${HEAD_BEFORE}"
           gh api "repos/${GITHUB_REPOSITORY}/commits?sha=${BRANCH}&per_page=100" \
