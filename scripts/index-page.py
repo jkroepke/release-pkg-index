@@ -25,6 +25,7 @@ pages = os.environ.get("PAGES_URL") or default
 pages = pages.rstrip("/")
 fingerprint = os.environ.get("GPG_FINGERPRINT", "")
 apk_key = os.environ.get("APK_KEY_NAME", "")
+server = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
 project = "https://github.com/jkroepke/release-pkg-index"
 script_dir = os.path.dirname(os.path.abspath(__file__))
 
@@ -93,8 +94,8 @@ for repo in repositories:
     if len(pkgs) > 1:
         also = (" Packages: " + ", ".join(f"<code>{e(p)}</code>" for p in pkgs) + ".")
     sections.append(
-        f'<section id="{e(repo_id)}">\n<h2><a href="https://github.com/{e(repo)}">{e(repo_id)}</a></h2>\n'
-        f"<p>Every release of <a href=\"https://github.com/{e(repo)}\">{e(repo)}</a> stays "
+        f'<section id="{e(repo_id)}">\n<h2><a href="{e(server)}/{e(repo)}">{e(repo_id)}</a></h2>\n'
+        f"<p>Every release of <a href=\"{e(server)}/{e(repo)}\">{e(repo)}</a> stays "
         f"installable; the packages download from its GitHub releases.{also}</p>\n"
         + "".join(parts) + "</section>\n")
 

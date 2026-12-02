@@ -5,12 +5,12 @@
 #
 #   scripts/smoke-test.sh <site> <id>
 #
-# A local server stands in for GitHub Pages and github.com: it serves <site> under
+# A local server stands in for GitHub Pages and the GitHub server: it serves <site> under
 # /pages/, answers 404 for anything else there as Pages does (zypper relies on that to
-# move on to the next baseurl), and redirects every other path to github.com. So apt,
-# dnf, zypper and apk read the new indices, signed with this run's key, and
-# still download the packages from the real release assets. (The download URLs of an apk
-# index are part of the signed index, so apk goes to github.com directly.)
+# move on to the next baseurl), and redirects every other path to GITHUB_SERVER_URL
+# (default https://github.com). So apt, dnf, zypper and apk read the new indices, signed
+# with this run's key, and still download the packages from the real release assets. (The download URLs of an apk
+# index are part of the signed index, so apk goes to the GitHub server directly.)
 #
 # Environment: the variables of scripts/build.sh, and
 #   DEB_IMAGES  container images for the APT test, separated by whitespace
@@ -40,6 +40,8 @@ else
   pages_url="${PAGES_URL:-https://${owner,,}.github.io/${name}}"
 fi
 pages_url="${pages_url%/}"
+github_server="${GITHUB_SERVER_URL:-https://github.com}"
+github_server="${github_server%/}"
 deb_images="${DEB_IMAGES-docker.io/library/debian:trixie}"
 rpm_images="${RPM_IMAGES-registry.fedoraproject.org/fedora:43}"
 apk_images="${APK_IMAGES-docker.io/library/alpine:3.23}"
@@ -63,7 +65,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self.send_error(404)
                 return None
             self.send_response(302)
-            self.send_header("Location", "https://github.com" + self.path)
+            self.send_header("Location", os.environ["GITHUB_SERVER"] + self.path)
             self.end_headers()
             return None
         return super().send_head()
@@ -75,7 +77,7 @@ with open(sys.argv[3] + ".tmp", "w") as f:
 os.rename(sys.argv[3] + ".tmp", sys.argv[3])
 server.serve_forever()
 EOF
-python3 -I "${work}/server.py" "${root}" "${port}" "${work}/port" 2>"${work}/server.log" &
+GITHUB_SERVER="${github_server}" python3 -I "${work}/server.py" "${root}" "${port}" "${work}/port" 2>"${work}/server.log" &
 server=$!
 for _ in $(seq 50); do
   [[ ! -s "${work}/port" ]] || break
@@ -112,7 +114,7 @@ esac
 
 # The published files, pointed at the local server.
 localize() {
-  sed "s#${pages_url}/#${local_url}/pages/#g; s#https://github.com/#${local_url}/#g" "$@"
+  sed "s#${pages_url}/#${local_url}/pages/#g; s#${github_server}/#${local_url}/#g" "$@"
 }
 
 if [[ -n "${deb_images}" && -s "${site}/apt/${id}/Packages" ]]; then
@@ -139,7 +141,7 @@ if [[ -n "${deb_images}" && -s "${site}/apt/${id}/Packages" ]]; then
 fi
 
 if [[ -n "${rpm_images}" && -s "${site}/rpm/${id}/repodata/repomd.xml" ]]; then
-  # Only Pages is local: the second mirror stays https://github.com/<owner>/, where
+  # Only Pages is local: the second mirror stays <server>/<owner>/, where
   # zypper goes after the 404 on Pages, as it does with the published .repo.
   sed "s#${pages_url}/#${local_url}/pages/#g" "${site}/rpm/${id}/mirrorlist" >"${root}/mirrors/${id}.mirrorlist"
   sed "s#^mirrorlist=.*#mirrorlist=${local_url}/mirrors/${id}.mirrorlist#; s#${pages_url}/#${local_url}/pages/#g" \

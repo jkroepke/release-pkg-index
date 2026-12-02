@@ -9,13 +9,19 @@ expectedHeadOid makes a commit fail when the branch moved since the checkout.
 
 GitHub gives a request about 10 seconds: in a test, requests of up to 31 MB (with the
 contents base64-encoded) went through, from 36 MB on most ended in a 504, which commits
-nothing. So a change of more than 10 MB becomes several commits, and a 5xx answer is
-tried again: first the files whose names
-never change their contents (by-hash, snapshots, the hashed repodata files, the
+nothing. So a change of more than 10 MB becomes several commits: first the files whose
+names never change their contents (by-hash, snapshots, the hashed repodata files, the
 per-release caches), then the rest with the deletions, so Pages never serves an index
 whose files are missing. A branch that doesn't exist yet starts with a commit of one file
 through the REST API (GitHub signs it too): createCommitOnBranch needs the branch, and
 GraphQL's createRef a commit.
+
+A commit that fails (a 5xx answer, a dropped connection, or a GraphQL error such as a
+branch that a lagging replica doesn't know yet) is tried again, after a look at the
+branch: if it moved to a commit with this commit's message on top of the expected head,
+the commit went through despite the error. A replica can show the branch before that
+commit for a moment; then the next try fails on expectedHeadOid, which commits nothing,
+and the look after it finds the commit.
 
 Environment:
   GITHUB_REPOSITORY   owner/name (required)
@@ -32,6 +38,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -57,7 +64,7 @@ class ServerError(Exception):
     pass
 
 
-def request(url, body=None, method="POST"):
+def request(url, body=None, method="POST", fatal=True):
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(url, data=data, method=method, headers={
         "Authorization": f"Bearer {token}",
@@ -69,7 +76,7 @@ def request(url, body=None, method="POST"):
             return json.load(response)
     except urllib.error.HTTPError as e:
         text = f"{method} {url}: {e.code} {e.read().decode(errors='replace')[:2000]}"
-        if e.code >= 500:
+        if e.code >= 500 or not fatal:
             raise ServerError(text) from e
         sys.exit(f"::error::{text}")
     except (OSError, http.client.HTTPException) as e:
@@ -146,6 +153,34 @@ print(f"{len(added)} files to add or change, {len(deleted)} to delete, in {len(c
 mutation = """mutation ($input: CreateCommitOnBranchInput!) {
   createCommitOnBranch(input: $input) { commit { oid url } }
 }"""
+
+
+def landed(parent, headline):
+    """The commit with this headline on top of parent, if the branch points to it."""
+    try:
+        ref = request(f"{api_url}/repos/{repository}/git/ref/heads/{branch}", method="GET",
+                      fatal=False)
+        sha = ref["object"]["sha"]
+        if sha == parent:
+            return None
+        commit = request(f"{api_url}/repos/{repository}/git/commits/{sha}", method="GET",
+                         fatal=False)
+    except (ServerError, KeyError, TypeError) as e:
+        print(f"::warning::can't read the branch {branch}: {e}")
+        return None
+    if ([p["sha"] for p in commit.get("parents", [])] == [parent]
+            and commit.get("message", "").split("\n")[0] == headline):
+        return {"oid": sha, "url": commit.get("html_url", sha)}
+    # Another commit, or an older one from a lagging replica: the next try's
+    # expectedHeadOid keeps it from committing on top of anything but parent.
+    print(f"::warning::{branch} is at {sha}, not at a commit of this run on top of {parent}")
+    return None
+
+
+# GraphQL errors that another try doesn't fix. Not NOT_FOUND: right after the first
+# commit, a lagging replica may not know the branch yet.
+FATAL = {"FORBIDDEN", "INSUFFICIENT_SCOPES"}
+ATTEMPTS = 5
 for number, (files, deletions) in enumerate(commits, 1):
     headline = message if len(commits) == 1 else f"{message} ({number}/{len(commits)})"
     body = {"query": mutation, "variables": {"input": {
@@ -157,23 +192,25 @@ for number, (files, deletions) in enumerate(commits, 1):
             "deletions": [{"path": p} for p in deletions],
         },
     }}}
-    for attempt in range(3):
+    commit = None
+    for attempt in range(1, ATTEMPTS + 1):
         try:
             result = request(graphql_url, body)
-            break
+            if not result.get("errors"):
+                commit = result["data"]["createCommitOnBranch"]["commit"]
+                break
+            errors = result["errors"]
+            if any(e.get("type") in FATAL for e in errors):
+                sys.exit(f"::error::createCommitOnBranch: {json.dumps(errors)}")
+            print(f"::warning::createCommitOnBranch: {json.dumps(errors)}")
         except ServerError as e:
             print(f"::warning::{e}")
-            # Only this run writes the branch (the concurrency group): if it moved, the
-            # commit went through despite the error.
-            ref = request(f"{api_url}/repos/{repository}/git/ref/heads/{branch}", method="GET")
-            if ref["object"]["sha"] != head:
-                result = {"data": {"createCommitOnBranch": {"commit": {
-                    "oid": ref["object"]["sha"], "url": ref["object"]["url"]}}}}
-                break
-    else:
-        sys.exit(f"::error::createCommitOnBranch failed three times for commit {number}")
-    if result.get("errors"):
-        sys.exit(f"::error::createCommitOnBranch: {json.dumps(result['errors'])}")
-    commit = result["data"]["createCommitOnBranch"]["commit"]
+        # A replica can lag behind the write: give it a moment before looking.
+        time.sleep(5 * 2 ** (attempt - 1))
+        commit = landed(head, headline)
+        if commit:
+            break
+    if not commit:
+        sys.exit(f"::error::createCommitOnBranch failed {ATTEMPTS} times for commit {number}")
     head = commit["oid"]
     print(f"{commit['url']}: {len(files)} files, {len(deletions)} deletions")

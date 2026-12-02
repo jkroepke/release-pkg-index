@@ -47,8 +47,9 @@ the top of each. [`ci.yaml`](.github/workflows/ci.yaml) runs
 [super-linter](https://github.com/super-linter/super-linter), runs the action
 against real releases of other repositories, installs the packages in containers,
 and publishes to a throwaway branch. The `fail` job of that workflow fails when any
-other job failed, and is skipped otherwise. It is the check the branch ruleset
-requires.
+other job failed, and is skipped otherwise. The branch ruleset requires it, the DCO
+check, and the title and label checks of
+[`pr-check.yaml`](.github/workflows/pr-check.yaml).
 
 If a check cannot run because of missing dependencies or network restrictions,
 state that limitation in the pull request's testing notes.
