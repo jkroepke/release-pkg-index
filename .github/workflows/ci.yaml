@@ -307,6 +307,16 @@ jobs:
           printf '%s\ttype:deb\n' https://github.com/ | cmp - <(tail -n 1 site/apt/openvpn-auth-oauth2/mirrors.txt)
           grep -q '^Filename: jkroepke/openvpn-auth-oauth2/releases/download/' site/apt/openvpn-auth-oauth2/Packages
           scripts/smoke-test.sh site openvpn-auth-oauth2
+          # A symbolic link on the site, as a push to the Pages branch could plant it:
+          # build.sh stops instead of writing through it.
+          echo untouched >"${RUNNER_TEMP}/target"
+          rm site/apt/openvpn-auth-oauth2/Packages
+          ln -s "${RUNNER_TEMP}/target" site/apt/openvpn-auth-oauth2/Packages
+          if GPG_FINGERPRINT="${fingerprint}" PUBLIC_KEY="${RUNNER_TEMP}/gpg.asc" FORCE=true scripts/build.sh site; then
+            echo "::error::build.sh accepted a symbolic link on the site"
+            exit 1
+          fi
+          test "$(cat "${RUNNER_TEMP}/target")" = untouched
 
   # The one check a ruleset requires: it runs, and fails, only when a job before it failed
   # or was cancelled. A skipped required check counts as passed.
@@ -347,6 +357,10 @@ jobs:
 
       # semantic-release only tags: the conventionalcommits preset picks the version from
       # the squash commits, and understands feat!:, which the angular preset ignores.
+      # Only the "!" of the title makes a major version: a squash commit carries the pull
+      # request description, where the preset would read any line that starts with
+      # "BREAKING CHANGE", or "breaking change", as one. .releaserc.json turns that off
+      # with a note keyword that no description holds.
       - name: Tag
         env:
           GITHUB_TOKEN: ${{ github.token }}

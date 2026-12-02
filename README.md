@@ -278,7 +278,7 @@ The following inputs can be used as `step.with` keys.
 | `gpg-private-key` | String | | Armored private key that signs the indices. Needed when publishing. |
 | `gpg-passphrase` | String | | Its passphrase. |
 | `gpg-fingerprint` | String | | Fingerprint of the signing key. Needed when publishing. |
-| `public-key-file` | String | export of the signing key | Public key file published as `gpg.asc` and in the `.sources` files. It must hold the keys that sign the indices and the RPMs. Runs that do not publish add it to the throwaway key, so dnf can check the RPM signatures. |
+| `public-key-file` | String | export of the signing key | Public key file published as `gpg.asc` and in the `.sources` files. It must hold the keys that sign the indices and the RPMs; publishing fails if the signing key is missing. Runs that do not publish add it to the throwaway key, so dnf can check the RPM signatures. |
 | `formats` | List | `apt rpm apk` | The indices to build. The index of a format left out leaves the site. |
 | `tag-pattern` | String | `^v[0-9]+\.[0-9]+\.[0-9]+$` | jq regular expression the release tags must match. Drafts and prereleases are always left out. |
 | `min-version` | String | | Oldest tag to index, for example `v1.6.0`, compared with `sort -V`. |
@@ -323,14 +323,14 @@ apk indices and the smoke test need Docker.
    has no metadata for yet, or whose assets changed (a new asset ID, an asset added
    later, a changed filter; with a warning), and builds and signs the indices.
    Repositories that left `repositories` leave the site.
-4. Smoke test: installs the newest version a container can install and then the oldest
+4. Removes the keys: nothing after the build signs.
+5. Smoke test: installs the newest version a container can install and then the oldest
    one, in Debian and Fedora by default, from the new indices. A local server stands in
    for GitHub Pages; the packages still come from the real release assets.
-5. With `publish: true`: commits the changes to the Pages branch through the GitHub API
+6. With `publish: true`: commits the changes to the Pages branch through the GitHub API
    (`createCommitOnBranch`), so GitHub signs each commit and it shows as Verified. A
    change of more than 10 MB becomes several commits, with the index files that point to
    the others in the last one. The commits fail if the branch moved since the checkout.
-6. Removes the key.
 
 ### APT
 
@@ -411,13 +411,18 @@ Everything is under `site-path` (the root of the branch by default). For each re
   warning).
 - The Pages branch is an input to the signature: the per-release metadata cached there
   goes into the next signed index unchecked. Whoever can push to it can get a package
-  entry of their choice signed, and that includes every workflow of the repository that
-  runs with `contents: write`: a ruleset can't tell the publishing workflow's
-  `GITHUB_TOKEN` from another one's. Protect the branch with a ruleset against force
-  pushes and deletion, set the repository's default workflow permissions to read, grant
-  `contents: write` only to the publishing job, review changes to workflows, and keep
-  pull request runs on a read-only token, as in the [workflow](#workflow). A run with
-  `force: true` drops the caches and rebuilds the indices from the release assets.
+  entry of their choice signed, and that includes every collaborator with write access
+  and every workflow of the repository that runs with `contents: write`: a ruleset
+  can't tell the publishing workflow's `GITHUB_TOKEN` from another one's. Protect the
+  branch with a ruleset against force pushes and deletion, set the repository's default
+  workflow permissions to read, grant `contents: write` only to the publishing job,
+  review changes to workflows, and keep pull request runs on a read-only token, as in
+  the [workflow](#workflow). A run with `force: true` drops the caches and rebuilds the
+  indices from the release assets.
+- The branch can't reach the keys themselves: the action checks it out without symbolic
+  links and stops when its directory holds one, so nothing it writes leaves the
+  checkout. The keys, and the passphrase that gpg-agent keeps, are removed right after
+  the build, before the smoke test installs the packages.
 - Keep the signing key in an environment (`Publish` in the example) that only the
   default branch and the release tags can use.
 - GitHub signs the commits on the Pages branch, also the one that creates it on the

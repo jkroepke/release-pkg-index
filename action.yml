@@ -192,18 +192,38 @@ runs:
         REPOSITORY: ${{ github.repository }}
       run: |
         url="${SERVER}/${REPOSITORY}.git"
+        branch="${RELEASE_PKG_INDEX_BRANCH}"
         auth=(-c "credential.helper=" -c "credential.helper=!f() { echo username=x-access-token; echo \"password=\${GH_TOKEN}\"; }; f")
         # Exit code 2: no such branch yet. Anything else (authentication, network) fails.
         status=0
         git "${auth[@]}" ls-remote --exit-code --heads "${url}" "${PAGES_BRANCH}" >/dev/null || status=$?
         case "${status}" in
-        0) git "${auth[@]}" clone --quiet --depth 1 --branch "${PAGES_BRANCH}" "${url}" "${RELEASE_PKG_INDEX_BRANCH}" ;;
-        2) git init --quiet --initial-branch "${PAGES_BRANCH}" "${RELEASE_PKG_INDEX_BRANCH}" ;;
+        # core.symlinks=false: a symbolic link of the branch becomes a plain file, so
+        # nothing this run writes can leave the checkout through one.
+        0) git "${auth[@]}" clone --quiet --depth 1 -c core.symlinks=false --branch "${PAGES_BRANCH}" "${url}" "${branch}" ;;
+        2) git init --quiet --initial-branch "${PAGES_BRANCH}" "${branch}" ;;
         *)
           echo "::error::can't read the branch ${PAGES_BRANCH} of ${REPOSITORY}"
           exit 1
           ;;
         esac
+        # The action never writes a symbolic link, so one in its directory, or in the
+        # path to it, is not from the action: whoever can push to the branch could
+        # point it at a file of the runner.
+        path="${RELEASE_PKG_INDEX_SITE#"${branch}"}"
+        path="${path#/}"
+        found=0
+        while IFS= read -r -d '' entry; do
+          file="${entry#*$'\t'}"
+          if [[ "${entry}" == 120000\ * ]] &&
+            [[ -z "${path}" || "${file}" == "${path}" || "${file}" == "${path}/"* || "${path}" == "${file}/"* ]]; then
+            echo "::error::${file} on the branch ${PAGES_BRANCH} is a symbolic link; remove it from the branch"
+            found=1
+          fi
+        done < <(git -C "${branch}" ls-files --stage -z)
+        if ((found)); then
+          exit 1
+        fi
 
     - name: Set up the signing key
       id: signing-key
@@ -276,6 +296,18 @@ runs:
             python3 -I "${GITHUB_ACTION_PATH}/scripts/index-page.py" "${RELEASE_PKG_INDEX_SITE}"
         fi
 
+    # Nothing after the build signs: the keys, and the passphrase gpg-agent keeps, are
+    # gone before the smoke test installs the packages. always(): also after a failure.
+    - name: Remove the signing key
+      id: remove-signing-key
+      if: always()
+      shell: bash
+      env:
+        GNUPGHOME: ${{ runner.temp }}/release-pkg-index/gnupg
+      run: |
+        gpgconf --kill gpg-agent || true
+        rm -rf "${GNUPGHOME}"
+
     - name: Smoke test
       id: smoke-test
       if: inputs.smoke-test == 'true' && steps.build.outputs.changed != ''
@@ -302,13 +334,3 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
       run: |
         python3 -I "${GITHUB_ACTION_PATH}/scripts/publish.py" "${RELEASE_PKG_INDEX_BRANCH}"
-
-    - name: Remove the signing key
-      id: remove-signing-key
-      if: always()
-      shell: bash
-      env:
-        GNUPGHOME: ${{ runner.temp }}/release-pkg-index/gnupg
-      run: |
-        gpgconf --kill gpg-agent || true
-        rm -rf "${GNUPGHOME}"
