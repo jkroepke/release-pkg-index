@@ -40,9 +40,9 @@ if [[ "${PUBLISH:-false}" == true ]]; then
     # Clients check the indexes with this file: without the signing key in it, they
     # would refuse every index of the site.
     primary="$(gpg --batch --with-colons --list-secret-keys "${GPG_FINGERPRINT}" |
-      awk -F: '$1 == "fpr" && !seen++ { print $10 }')"
+      awk -F: '$1 == "fpr" && !seen++ { print $10 }')" # codespell:ignore fpr
     published="$(gpg --batch --with-colons --show-keys "${PUBLIC_KEY_FILE}" |
-      awk -F: '$1 == "fpr" { print $10 }')"
+      awk -F: '$1 == "fpr" { print $10 }')" # codespell:ignore fpr
     if ! grep -qxF "${primary}" <<<"${published}"; then
       echo "::error::public-key-file ${PUBLIC_KEY_FILE} does not hold the signing key ${primary}"
       exit 1
