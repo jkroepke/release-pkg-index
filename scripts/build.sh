@@ -456,6 +456,12 @@ for repo in "${repositories[@]}"; do
   fi
   id="${repo#*/}"
   assets="$(releases "${repo}")"
+  # A tag becomes a file or directory name in the caches.
+  slashed="$(awk '$1 ~ /\// { print $1 }' <<<"${assets}" | sort -u | xargs)"
+  if [[ -n "${slashed}" ]]; then
+    echo "::error::${repo}: tags with a slash can't be indexed, narrow tag-pattern: ${slashed}"
+    exit 1
+  fi
   deb_tags="$(awk '$2 ~ /\.deb$/ { print $1 }' <<<"${assets}" | sort -uV)"
   rpm_tags="$(awk '$2 ~ /\.rpm$/ { print $1 }' <<<"${assets}" | sort -uV)"
   apk_tags="$(awk '$2 ~ /\.apk$/ { print $1 }' <<<"${assets}" | sort -uV)"

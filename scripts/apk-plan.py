@@ -12,6 +12,7 @@ one most of its packages fit; the others are left out with a warning.
 """
 
 import collections
+import re
 import sys
 
 assets_file, packages_file, server, repo = sys.argv[1:5]
@@ -44,6 +45,11 @@ with open(packages_file) as f:
         tag, file, size = assets[asset_id]
         if arch == "noarch":
             print(f"::warning::{file} ({tag}): noarch packages are not indexed", file=sys.stderr)
+            continue
+        # The architecture comes from the package and becomes a directory of the site.
+        if not re.fullmatch(r"[A-Za-z0-9_]+", arch):
+            print(f"::warning::{file} ({tag}): architecture {arch!r} is not a plain name, left out",
+                  file=sys.stderr)
             continue
         spec = spec_of(tag, file, name, version)
         if spec is None:

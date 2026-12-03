@@ -14,7 +14,7 @@ inputs:
     required: true
   publish:
     description: >-
-      true pushes the Pages branch. Anything else builds and tests with a throwaway key and publishes nothing, as for pull requests.
+      true pushes the Pages branch. false builds and tests with a throwaway key and publishes nothing, as for pull requests.
     default: "false"
   force:
     description: >-
@@ -38,7 +38,9 @@ inputs:
       publish it is added to the throwaway key, so dnf can check the RPM signatures.
     default: ""
   tag-pattern:
-    description: Regular expression (jq) the release tags must match. Pre-releases and drafts are always left out.
+    description: >-
+      Regular expression (jq) the release tags must match. Pre-releases and drafts are
+      always left out. A matching tag with a slash fails the run.
     default: ^v[0-9]+\.[0-9]+\.[0-9]+$
   min-version:
     description: Oldest release tag to index, for example v1.6.0 (compared with sort -V).
@@ -76,7 +78,7 @@ inputs:
     description: >-
       true writes an index.html with install instructions for every repository and the
       formats it has, unless site-files brings its own index.html. It replaces whatever
-      index.html the Pages branch has.
+      index.html the Pages branch has, and false removes the one it wrote.
     default: "false"
   smoke-test:
     description: true installs the newest and the oldest version of every rebuilt repository from the new indexes, in containers.
@@ -121,6 +123,31 @@ outputs:
 runs:
   using: composite
   steps:
+    # A typo such as True or yes would otherwise turn into the other value silently, for
+    # publish a green test run that publishes nothing. Empty is the default: a workflow
+    # input passed on, such as inputs.force, is empty in a run without that input.
+    - name: Check inputs
+      id: check-inputs
+      shell: bash
+      env:
+        PUBLISH: ${{ inputs.publish }}
+        FORCE: ${{ inputs.force }}
+        SKIP_UNSIGNED_RPMS: ${{ inputs.skip-unsigned-rpms }}
+        CREATE_INDEX_PAGE: ${{ inputs.create-index-page }}
+        SMOKE_TEST: ${{ inputs.smoke-test }}
+      run: |
+        failed=0
+        for input in publish force skip-unsigned-rpms create-index-page smoke-test; do
+          var="${input//-/_}"
+          var="${var^^}"
+          value="${!var}"
+          if [[ -n "${value}" && "${value}" != true && "${value}" != false ]]; then
+            echo "::error::${input} is ${value}, not true or false"
+            failed=1
+          fi
+        done
+        exit "${failed}"
+
     - name: Prepare paths
       id: paths
       shell: bash
@@ -194,19 +221,19 @@ runs:
         url="${SERVER}/${REPOSITORY}.git"
         branch="${RELEASE_PKG_INDEX_BRANCH}"
         auth=(-c "credential.helper=" -c "credential.helper=!f() { echo username=x-access-token; echo \"password=\${GH_TOKEN}\"; }; f")
-        # Exit code 2: no such branch yet. Anything else (authentication, network) fails.
-        status=0
-        git "${auth[@]}" ls-remote --exit-code --heads "${url}" "${PAGES_BRANCH}" >/dev/null || status=$?
-        case "${status}" in
-        # core.symlinks=false: a symbolic link of the branch becomes a plain file, so
-        # nothing this run writes can leave the checkout through one.
-        0) git "${auth[@]}" clone --quiet --depth 1 -c core.symlinks=false --branch "${PAGES_BRANCH}" "${url}" "${branch}" ;;
-        2) git init --quiet --initial-branch "${PAGES_BRANCH}" "${branch}" ;;
-        *)
+        # A pattern of ls-remote also matches the end of a longer name, such as
+        # refs/heads/feature/gh-pages: only the exact ref counts.
+        if ! refs="$(git "${auth[@]}" ls-remote --heads "${url}" "refs/heads/${PAGES_BRANCH}")"; then
           echo "::error::can't read the branch ${PAGES_BRANCH} of ${REPOSITORY}"
           exit 1
-          ;;
-        esac
+        fi
+        if awk -v ref="refs/heads/${PAGES_BRANCH}" '$2 == ref { found = 1 } END { exit !found }' <<<"${refs}"; then
+          # core.symlinks=false: a symbolic link of the branch becomes a plain file, so
+          # nothing this run writes can leave the checkout through one.
+          git "${auth[@]}" clone --quiet --depth 1 -c core.symlinks=false --branch "${PAGES_BRANCH}" "${url}" "${branch}"
+        else
+          git init --quiet --initial-branch "${PAGES_BRANCH}" "${branch}"
+        fi
         # The action never writes a symbolic link, so one in its directory, or in the
         # path to it, is not from the action: whoever can push to the branch could
         # point it at a file of the runner.
@@ -264,12 +291,8 @@ runs:
       run: |
         site="${RELEASE_PKG_INDEX_SITE}"
         export PAGES_URL="${RELEASE_PKG_INDEX_PAGES_URL}"
-        # The whole branch is the action's: GitHub Pages serves it as is. With site-path,
-        # Jekyll stays as the rest of the branch wants it; it passes these files through.
-        if [[ -z "${SITE_PATH}" ]]; then
-          touch "${RELEASE_PKG_INDEX_BRANCH}/.nojekyll"
-        fi
-        # The files site-files added last time; the ones that are gone leave the site.
+        # The files that site-files, .nojekyll and create-index-page added last time; the
+        # ones this run does not add again leave the site.
         mkdir -p "${site}/state"
         if [[ -f "${site}/state/site-files.list" ]]; then
           while IFS= read -r file; do
@@ -288,12 +311,24 @@ runs:
           cp -r "${SITE_FILES}/." "${site}/"
           (cd "${SITE_FILES}" && find . -type f -printf '%P\n' | sort) >"${site}/state/site-files.list"
         fi
+        # The whole branch is the action's: GitHub Pages serves it as is. With site-path,
+        # Jekyll stays as the rest of the branch wants it; it passes these files through,
+        # and the .nojekyll of a run without site-path goes.
+        if [[ -z "${SITE_PATH}" ]]; then
+          touch "${site}/.nojekyll"
+          echo .nojekyll >>"${site}/state/site-files.list"
+        elif [[ -f "${RELEASE_PKG_INDEX_BRANCH}/state/site-files.list" ]] &&
+          grep -qxF .nojekyll "${RELEASE_PKG_INDEX_BRANCH}/state/site-files.list"; then
+          rm -f "${RELEASE_PKG_INDEX_BRANCH}/.nojekyll"
+          sed -i '/^\.nojekyll$/d' "${RELEASE_PKG_INDEX_BRANCH}/state/site-files.list"
+        fi
         GPG_FINGERPRINT="${RELEASE_PKG_INDEX_FINGERPRINT}" PUBLIC_KEY="${RELEASE_PKG_INDEX_KEY}" \
           APK_KEY="${RELEASE_PKG_INDEX_APK_KEY}" APK_KEY_GIVEN="${RELEASE_PKG_INDEX_APK_KEY_GIVEN}" \
           "${GITHUB_ACTION_PATH}/scripts/build.sh" "${RELEASE_PKG_INDEX_SITE}"
         if [[ "${CREATE_INDEX_PAGE}" == true && ! -f "${SITE_FILES:-/nonexistent}/index.html" ]]; then
           GPG_FINGERPRINT="${RELEASE_PKG_INDEX_FINGERPRINT}" \
             python3 -I "${GITHUB_ACTION_PATH}/scripts/index-page.py" "${RELEASE_PKG_INDEX_SITE}"
+          echo index.html >>"${site}/state/site-files.list"
         fi
 
     # Nothing after the build signs: the keys, and the passphrase gpg-agent keeps, are
@@ -310,7 +345,7 @@ runs:
 
     - name: Smoke test
       id: smoke-test
-      if: inputs.smoke-test == 'true' && steps.build.outputs.changed != ''
+      if: inputs.smoke-test != 'false' && steps.build.outputs.changed != ''
       shell: bash
       env:
         CHANGED: ${{ steps.build.outputs.changed }}

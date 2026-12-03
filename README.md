@@ -268,19 +268,19 @@ apk add <package>
 
 ### Inputs
 
-The following inputs can be used as `step.with` keys.
+The following inputs can be used as `step.with` keys. A `Bool` input takes `true` or `false`, and anything else fails the run; empty is its default.
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
 | `repositories` | List | (required) | `owner/repo` entries, separated by whitespace or newlines. The repository names must be unique. |
-| `publish` | Bool | `false` | `true` publishes. Anything else builds and tests with a throwaway key. |
+| `publish` | Bool | `false` | `true` publishes. `false` builds and tests with a throwaway key. |
 | `force` | Bool | `false` | `true` rebuilds every index and drops the per-release caches, so every package is downloaded again. Runs that do not publish always rebuild, from the caches. |
 | `gpg-private-key` | String | | Armored private key that signs the indices. Needed when publishing. |
 | `gpg-passphrase` | String | | Its passphrase. |
 | `gpg-fingerprint` | String | | Fingerprint of the signing key. Needed when publishing. |
 | `public-key-file` | String | export of the signing key | Public key file published as `gpg.asc` and in the `.sources` files. It must hold the keys that sign the indices and the RPMs; publishing fails if the signing key is missing. Runs that do not publish add it to the throwaway key, so dnf can check the RPM signatures. |
 | `formats` | List | `apt rpm apk` | The indices to build. The index of a format left out leaves the site. |
-| `tag-pattern` | String | `^v[0-9]+\.[0-9]+\.[0-9]+$` | jq regular expression the release tags must match. Drafts and prereleases are always left out. |
+| `tag-pattern` | String | `^v[0-9]+\.[0-9]+\.[0-9]+$` | jq regular expression the release tags must match. Drafts and prereleases are always left out. A matching tag with a slash fails the run. |
 | `min-version` | String | | Oldest tag to index, for example `v1.6.0`, compared with `sort -V`. |
 | `exclude-assets` | String | | jq regular expression; assets whose name matches stay out, for example `_amd64v[0-9]+\.` |
 | `skip-unsigned-rpms` | Bool | `true` | Leaves unsigned RPMs out; the `.repo` files set `gpgcheck=1`. |
@@ -289,7 +289,7 @@ The following inputs can be used as `step.with` keys.
 | `pages-url` | String | `https://<owner>.github.io/<name>` | URL of the Pages site, for a custom domain. For the repository `<owner>.github.io` the default is `https://<owner>.github.io`. `site-path` is added to the default. |
 | `site-path` | String | | Directory on the Pages branch that the action owns, for example `packages`, when the branch serves other content too. Empty: the whole branch, and the action writes a `.nojekyll` file. With a `site-path` it leaves Jekyll alone; Jekyll copies these files unchanged. |
 | `site-files` | String | | Directory whose content is copied to `site-path`, for example an `index.html`. |
-| `create-index-page` | Bool | `false` | `true` writes an `index.html` with install instructions for each repository and format, copy buttons, and the signing keys. A `site-files` `index.html` wins. |
+| `create-index-page` | Bool | `false` | `true` writes an `index.html` with install instructions for each repository and format, copy buttons, and the signing keys. A `site-files` `index.html` wins. Turned off again, the action removes the page it wrote. |
 | `smoke-test` | Bool | `true` | Installs every rebuilt repository's packages in containers. |
 | `smoke-test-deb-images` | List | `docker.io/library/debian:trixie` | Images for the APT test. Empty skips it. |
 | `smoke-test-rpm-images` | List | `registry.fedoraproject.org/fedora:43` | Images for the RPM test, with dnf or zypper (for example `docker.io/opensuse/leap:15.6`). Empty skips it. |
@@ -400,7 +400,7 @@ Everything is under `site-path` (the root of the branch by default). For each re
 | `apk/<repo>/<arch>/Packages.adb` | apk v3 index, with caches next to it |
 | `apk/<key name>` | the apk public key |
 | `state/<repo>.txt` | settings and release assets the indices were built from |
-| `state/site-files.list` | the files `site-files` added, so the ones removed there leave the site |
+| `state/site-files.list` | the files that `site-files`, `.nojekyll` and `create-index-page` added, so the ones no longer added leave the site |
 | `gpg.asc` | the public key |
 | `index.html` | install instructions, with `create-index-page` |
 

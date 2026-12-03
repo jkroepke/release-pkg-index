@@ -99,7 +99,8 @@ def contents(path):
         return base64.b64encode(f.read()).decode()
 
 
-git("add", "--all")
+# --force: a .gitignore on the branch must not keep files of the site out.
+git("add", "--all", "--force")
 head = subprocess.run(["git", "-C", checkout, "rev-parse", "--verify", "--quiet", "HEAD"],
                       capture_output=True, text=True, check=False).stdout.strip()
 if head:
