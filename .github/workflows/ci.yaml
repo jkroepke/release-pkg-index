@@ -54,6 +54,7 @@ jobs:
           VALIDATE_GITLEAKS: true
           VALIDATE_JSON: true
           VALIDATE_NATURAL_LANGUAGE: true
+          VALIDATE_PYTHON_RUFF: true
           VALIDATE_SHELL_SHFMT: true
           VALIDATE_SPELL_CODESPELL: true
 
@@ -159,9 +160,10 @@ jobs:
 
   # Publishes to a branch of its own, with throwaway keys, through commits that GitHub
   # signs: a first run whose change is split into several commits, then a second one on
-  # top. With an apk repository, so apk-private-key is used as when publishing. The branch
-  # is deleted at the end. Pull requests from forks and from Dependabot get no write token
-  # and skip this job.
+  # top of the branch it left, with a new release of one repository, and a third one
+  # without any. With an apk repository, so apk-private-key is used as when publishing.
+  # The branch is deleted at the end. Pull requests from forks and from Dependabot get no
+  # write token and skip this job.
   publish:
     name: publish
     if: >-
@@ -173,7 +175,9 @@ jobs:
       contents: write # the self-test branch
     env:
       BRANCH: self-test/pages-${{ github.run_id }}-${{ github.run_attempt }}
-      TAG_PATTERN: ^v(1\.28\.0|2\.3\.4|2\.20\.3)$
+      TAG_PATTERN: ^v(1\.28\.0|2\.20\.3)$
+      # The second run adds v2.3.4 of openvpn-auth-oauth2.
+      TAG_PATTERN_AGAIN: ^v(1\.28\.0|2\.3\.4|2\.20\.3)$
       EXCLUDE_ASSETS: _amd64v[0-9]+\.|^goreleaser(?!_.*_x86_64\.apk$)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -217,14 +221,36 @@ jobs:
           gpg-fingerprint: ${{ steps.key.outputs.fingerprint }}
           apk-private-key: ${{ steps.key.outputs.apk-private-key }}
 
-      - name: Publish again
+      # Without force, as every scheduled run: from the state on the branch.
+      - name: Publish a new release
+        id: again
         uses: ./
         with:
           repositories: jkroepke/openvpn-auth-oauth2 goreleaser/goreleaser
-          tag-pattern: ${{ env.TAG_PATTERN }}
+          tag-pattern: ${{ env.TAG_PATTERN_AGAIN }}
           exclude-assets: ${{ env.EXCLUDE_ASSETS }}
           publish: true
-          force: true
+          pages-branch: ${{ env.BRANCH }}
+          smoke-test: false
+          gpg-private-key: ${{ steps.key.outputs.private-key }}
+          gpg-fingerprint: ${{ steps.key.outputs.fingerprint }}
+          apk-private-key: ${{ steps.key.outputs.apk-private-key }}
+
+      - name: Read the branch head
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCH}" --jq .object.sha)" >>"${GITHUB_OUTPUT}"
+
+      - name: Publish without a new release
+        id: unchanged
+        uses: ./
+        with:
+          repositories: jkroepke/openvpn-auth-oauth2 goreleaser/goreleaser
+          tag-pattern: ${{ env.TAG_PATTERN_AGAIN }}
+          exclude-assets: ${{ env.EXCLUDE_ASSETS }}
+          publish: true
           pages-branch: ${{ env.BRANCH }}
           smoke-test: false
           gpg-private-key: ${{ steps.key.outputs.private-key }}
@@ -234,11 +260,21 @@ jobs:
       - name: Check the commits
         env:
           GH_TOKEN: ${{ github.token }}
+          CHANGED_AGAIN: ${{ steps.again.outputs.changed }}
+          CHANGED_UNCHANGED: ${{ steps.unchanged.outputs.changed }}
+          HEAD_BEFORE: ${{ steps.head.outputs.sha }}
         run: |
+          # The tag pattern is part of each repository's state, so the second run rebuilds
+          # both (goreleaser from its caches, see test/incremental.sh); a run without a
+          # new release rebuilds nothing and commits nothing.
+          test "${CHANGED_AGAIN}" = "openvpn-auth-oauth2 goreleaser"
+          test -z "${CHANGED_UNCHANGED}"
+          test "$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCH}" --jq .object.sha)" = "${HEAD_BEFORE}"
           gh api "repos/${GITHUB_REPOSITORY}/commits?sha=${BRANCH}&per_page=100" \
             --jq '.[] | "\(.sha[:7]) verified=\(.commit.verification.verified) \(.commit.message)"' |
             tee commits.txt
-          # The first commit creates the branch; the first run adds at least two more.
+          # The first commit creates the branch; the first run adds at least two more, the
+          # second one at least one.
           test "$(wc -l <commits.txt)" -ge 4
           # GitHub signs every commit, also the one that created the branch.
           if grep -q 'verified=false' commits.txt; then
@@ -318,11 +354,92 @@ jobs:
           fi
           test "$(cat "${RUNNER_TEMP}/target")" = untouched
 
+  # The unit tests of publish.py, and the path every run after the first one takes, which
+  # the jobs above, starting from an empty site, never do: scripts/build.sh again and again
+  # on one site, with cache hits, the reuse of the apk index, unchanged repositories, the
+  # pruning to three builds and the removal of a release, a repository and a format.
+  tests:
+    name: scripts (tests)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils createrepo-c rpm
+
+      - name: Unit tests
+        run: python3 -m unittest discover --start-directory test --verbose
+
+      - name: Incremental builds
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: test/incremental.sh
+
+  # What semantic-release makes of this pull request once it is squash merged: a commit
+  # with its title and description on top of the base branch, in a copy of the repository
+  # that semantic-release may push to, in dry-run mode. So an update of semantic-release
+  # or its preset runs before the merge, and the title gives the release it should.
+  release-dry-run:
+    name: release (dry run)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+
+      - name: Dry run
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -o pipefail
+          npm ci --ignore-scripts
+          # The checkout is the merge of the pull request into the base branch: its tree,
+          # as one commit on top of the base, is the squash commit.
+          last="$(git describe --tags --abbrev=0 --match 'v*.*.*' HEAD^1)"
+          git checkout --quiet -B main
+          git reset --quiet --soft HEAD^1
+          git -c user.name=test -c user.email=test@example.invalid \
+            commit --quiet --allow-empty -m "${PR_TITLE} (#${NUMBER})" -m "${PR_BODY}"
+          git clone --quiet --bare . "${RUNNER_TEMP}/origin.git"
+          # Outside of a known CI, semantic-release takes the branch from git, not from
+          # the pull request.
+          env -u CI -u GITHUB_ACTIONS npx semantic-release --dry-run --no-ci \
+            --repository-url "file://${RUNNER_TEMP}/origin.git" | tee release.log
+          next="$(sed -n 's/.*The next release version is \([0-9.]*\).*/\1/p' release.log)"
+          IFS=. read -r major minor patch <<<"${last#v}"
+          case "${PR_TITLE}" in
+          *!:*) expected="$((major + 1)).0.0" ;;
+          feat:* | feat\(*) expected="${major}.$((minor + 1)).0" ;;
+          fix:* | fix\(*) expected="${major}.${minor}.$((patch + 1))" ;;
+          *) expected="" ;;
+          esac
+          echo "Merging this pull request releases ${next:-nothing} (last release ${last})" >>"${GITHUB_STEP_SUMMARY}"
+          if [[ "${next}" != "${expected}" ]]; then
+            echo "::error::semantic-release gives '${next}', the title '${expected}'"
+            exit 1
+          fi
+
   # The one check a ruleset requires: it runs, and fails, only when a job before it failed
   # or was cancelled. A skipped required check counts as passed.
   fail:
     if: ${{ cancelled() || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'failure') }}
-    needs: [super-linter, self-test, apk, publish, other-owner]
+    needs: [super-linter, self-test, apk, publish, other-owner, tests, release-dry-run, release]
     runs-on: ubuntu-26.04
     permissions: {}
     steps:
@@ -338,7 +455,7 @@ jobs:
   # compatible release.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [self-test, apk, publish, other-owner]
+    needs: [self-test, apk, publish, other-owner, tests]
     runs-on: ubuntu-26.04
     concurrency:
       group: release

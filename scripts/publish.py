@@ -105,7 +105,7 @@ head = subprocess.run(["git", "-C", checkout, "rev-parse", "--verify", "--quiet"
                       capture_output=True, text=True, check=False).stdout.strip()
 if head:
     changes = git("diff", "--cached", "--name-status", "--no-renames", "-z", head).split("\0")
-    pairs = list(zip(changes[0::2], changes[1::2]))
+    pairs = list(zip(changes[0::2], changes[1::2], strict=False))
     added = sorted(p for s, p in pairs if s != "D")
     deleted = sorted(p for s, p in pairs if s == "D")
 else:

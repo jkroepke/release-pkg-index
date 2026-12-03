@@ -254,6 +254,7 @@ apt_index() {
       continue
     fi
     rm -f "${cache}/${tag}.key"
+    echo "${id} ${tag}: indexing the .deb assets"
     download "${tag}" deb "${work}/deb/${tag}" "${assets}"
     # Run in the parent directory, the stanzas get Filename: <tag>/<file>.deb.
     (cd "${work}/deb" && apt-ftparchive packages "${tag}") |
@@ -333,6 +334,7 @@ rpm_repo() {
       continue
     fi
     rm -rf "${meta}"
+    echo "${id} ${tag}: indexing the .rpm assets"
     download "${tag}" rpm "${work}/rpm/${tag}" "${assets}"
     if [[ "${skip_unsigned_rpms}" == true ]]; then
       for rpm in "${work}/rpm/${tag}"/*.rpm; do

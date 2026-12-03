@@ -56,13 +56,13 @@ with open(packages_file) as f:
             print(f"::warning::{file} ({tag}): the tag and file name don't follow from "
                   f"name {name} and version {version}, left out", file=sys.stderr)
             continue
-        by_arch[arch].append((spec, asset_id, f"{base}{tag}/{file}", size, name, version))
+        by_arch[arch].append((spec, asset_id, f"{base}{tag}/{file}", size))
 
 for arch in sorted(by_arch):
     pkgs = by_arch[arch]
     spec = collections.Counter(p[0] for p in pkgs).most_common(1)[0][0]
     print(f"spec {arch} {spec}")
-    for p_spec, asset_id, url, size, name, version in pkgs:
+    for p_spec, asset_id, url, size in pkgs:
         if p_spec != spec:
             print(f"::warning::{url}: does not fit {spec}, left out", file=sys.stderr)
             continue

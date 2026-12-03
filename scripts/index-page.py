@@ -37,7 +37,7 @@ def packages(repo_id):
     names = set()
     for path in glob.glob(f"{site}/apt/{repo_id}/releases/*.Packages"):
         with open(path) as f:
-            names.update(re.findall(r"^Package: (\S+)$", f.read(), re.M))
+            names.update(re.findall(r"^Package: (\S+)$", f.read(), re.MULTILINE))
     repodata = f"{site}/rpm/{repo_id}/repodata"
     if os.path.exists(f"{repodata}/repomd.xml"):
         out = subprocess.run([sys.executable, "-I", f"{script_dir}/rpm-packages.py", repodata],
