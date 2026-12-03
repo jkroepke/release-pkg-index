@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs the packages of one repository from the indexes scripts/build.sh wrote, in
-# containers: the newest version the container can install, then the oldest one, so the
-# index has to carry every release.
+# containers: the newest version whose dependencies the container resolves, then the
+# oldest one, so the index has to carry every release. Only the dependency check may skip
+# the newest version, with a warning; a failing download or install fails the test.
 #
 #   scripts/smoke-test.sh <site> <id>
 #
@@ -134,7 +135,7 @@ if [[ -n "${deb_images}" && -s "${site}/apt/${id}/Packages" ]]; then
       -v "${work}/${id}.sources:/etc/apt/sources.list.d/${id}.sources:ro" \
       -v "${work}/versions:/versions:ro" \
       -v "${script_dir}/smoke-test-apt.sh:/smoke-test.sh:ro" \
-      -e COMMAND="${command}" \
+      -e COMMAND="${command}" -e IMAGE="${image}" \
       "${image}" sh /smoke-test.sh
     echo "::endgroup::"
   done
@@ -162,16 +163,18 @@ if [[ -n "${rpm_images}" && -s "${site}/rpm/${id}/repodata/repomd.xml" ]]; then
       -v "${work}/${id}.repo:/etc/zypp/repos.d/${id}.repo:ro" \
       -v "${work}/versions:/versions:ro" \
       -v "${script_dir}/smoke-test-rpm.sh:/smoke-test.sh:ro" \
-      -e COMMAND="${command}" \
+      -e COMMAND="${command}" -e IMAGE="${image}" \
       "${image}" sh /smoke-test.sh
     echo "::endgroup::"
   done
 fi
 
 apk_arch="${rpm_arch}"
-if [[ -n "${apk_images}" && -d "${site}/apk/${id}" && ! -s "${site}/apk/${id}/${apk_arch}/Packages.adb" ]]; then
-  echo "::warning::${id}: the apk index has no ${apk_arch} packages, skipping the apk smoke test"
-elif [[ -n "${apk_images}" && -d "${site}/apk/${id}" ]]; then
+if [[ -n "${apk_images}" && -d "${site}/apk/${id}" ]]; then
+  if [[ ! -s "${site}/apk/${id}/${apk_arch}/Packages.adb" ]]; then
+    echo "::error::${id}: the apk index has no package for ${apk_arch}"
+    exit 1
+  fi
   localize "${site}/apk/${id}.list" >"${work}/${id}.list"
   # "<package> <version>" lines of this architecture's index, newest first.
   awk 'NR == FNR { ids[$1] = 1; next } $1 in ids { print $2, $3 }' \
@@ -185,7 +188,7 @@ elif [[ -n "${apk_images}" && -d "${site}/apk/${id}" ]]; then
       -v "${site}/apk/${APK_KEY_NAME:?APK_KEY_NAME is required}:/etc/apk/keys/${APK_KEY_NAME}:ro" \
       -v "${work}/versions:/versions:ro" \
       -v "${script_dir}/smoke-test-apk.sh:/smoke-test.sh:ro" \
-      -e COMMAND="${command}" \
+      -e COMMAND="${command}" -e IMAGE="${image}" \
       "${image}" sh /smoke-test.sh
     echo "::endgroup::"
   done
