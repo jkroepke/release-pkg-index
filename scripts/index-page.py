@@ -3,8 +3,8 @@ the formats it has indices of.
 
     index-page.py <site>
 
-Environment: REPOSITORIES, GITHUB_REPOSITORY, PAGES_URL, GPG_FINGERPRINT (optional),
-APK_KEY_NAME (optional).
+Environment: REPOSITORIES, NAME (optional), GITHUB_REPOSITORY, PAGES_URL,
+GPG_FINGERPRINT (optional), APK_KEY_NAME (optional).
 """
 
 import glob
@@ -16,6 +16,13 @@ import sys
 
 site = sys.argv[1]
 repositories = os.environ["REPOSITORIES"].split()
+# The repositories on the site and the GitHub repositories of each: one per entry, or
+# NAME for all of them.
+merge_name = os.environ.get("NAME", "")
+if merge_name:
+    groups = [(merge_name, repositories)]
+else:
+    groups = [(repo.split("/", 1)[1], [repo]) for repo in repositories]
 publisher = os.environ["GITHUB_REPOSITORY"]
 owner, name = publisher.split("/", 1)
 default = f"https://{owner.lower()}.github.io"
@@ -35,7 +42,8 @@ e = html.escape
 def packages(repo_id):
     """The package names of a repository, from the index caches on the site."""
     names = set()
-    for path in glob.glob(f"{site}/apt/{repo_id}/releases/*.Packages"):
+    for path in (glob.glob(f"{site}/apt/{repo_id}/releases/*.Packages")
+                 + glob.glob(f"{site}/apt/{repo_id}/sources/*/*.Packages")):
         with open(path) as f:
             names.update(re.findall(r"^Package: (\S+)$", f.read(), re.MULTILINE))
     repodata = f"{site}/rpm/{repo_id}/repodata"
@@ -43,8 +51,8 @@ def packages(repo_id):
         out = subprocess.run([sys.executable, "-I", f"{script_dir}/rpm-packages.py", repodata],
                              capture_output=True, text=True, check=True).stdout
         names.update(line.split()[0] for line in out.splitlines() if line.strip())
-    path = f"{site}/apk/{repo_id}/packages.txt"
-    if os.path.exists(path):
+    for path in (glob.glob(f"{site}/apk/{repo_id}/packages.txt")
+                 + glob.glob(f"{site}/apk/{repo_id}/*/packages.txt")):
         with open(path) as f:
             names.update(line.split()[1] for line in f if line.strip())
     return sorted(names) or [repo_id]
@@ -57,8 +65,7 @@ def block(title, note, commands):
 
 sections = []
 formats = set()
-for repo in repositories:
-    repo_id = repo.split("/", 1)[1]
+for repo_id, repos in groups:
     pkgs = packages(repo_id)
     pkg = pkgs[0]
     parts = []
@@ -93,16 +100,20 @@ for repo in repositories:
     also = ""
     if len(pkgs) > 1:
         also = (" Packages: " + ", ".join(f"<code>{e(p)}</code>" for p in pkgs) + ".")
+    links = [f'<a href="{e(server)}/{e(repo)}">{e(repo)}</a>' for repo in repos]
+    if len(repos) == 1:
+        heading = f'<a href="{e(server)}/{e(repos[0])}">{e(repo_id)}</a>'
+        sources = f"{links[0]} stays installable; the packages download from its"
+    else:
+        heading = e(repo_id)
+        sources = (", ".join(links[:-1]) + " and " + links[-1]
+                   + " stays installable; the packages download from their")
     sections.append(
-        f'<section id="{e(repo_id)}">\n<h2><a href="{e(server)}/{e(repo)}">{e(repo_id)}</a></h2>\n'
-        f"<p>Every release of <a href=\"{e(server)}/{e(repo)}\">{e(repo)}</a> stays "
-        f"installable; the packages download from its GitHub releases.{also}</p>\n"
+        f'<section id="{e(repo_id)}">\n<h2>{heading}</h2>\n'
+        f"<p>Every release of {sources} GitHub releases.{also}</p>\n"
         + "".join(parts) + "</section>\n")
 
-if len(repositories) == 1:
-    title = f"{repositories[0].split('/', 1)[1]} packages"
-else:
-    title = f"{owner} packages"
+title = f"{groups[0][0] if len(groups) == 1 else owner} packages"
 
 kinds = [k for k in ("APT", "RPM", "apk") if k.lower() in formats]
 lead = "Signed " + (", ".join(kinds[:-1]) + " and " + kinds[-1] if len(kinds) > 1 else "".join(kinds))

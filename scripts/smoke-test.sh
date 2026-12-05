@@ -171,16 +171,24 @@ fi
 
 apk_arch="${rpm_arch}"
 if [[ -n "${apk_images}" && -d "${site}/apk/${id}" ]]; then
-  if [[ ! -s "${site}/apk/${id}/${apk_arch}/Packages.adb" ]]; then
-    echo "::error::${id}: the apk index has no package for ${apk_arch}"
-    exit 1
+  # The indexes of the repository, or with NAME of each repository in it (apk/<id>/<name>/).
+  apk_dirs=("${site}/apk/${id}")
+  if [[ ! -f "${site}/apk/${id}/packages.txt" ]]; then
+    apk_dirs=("${site}/apk/${id}"/*/)
   fi
-  localize "${site}/apk/${id}.list" >"${work}/${id}.list"
-  # "<package> <version>" lines of this architecture's index, newest first.
-  awk 'NR == FNR { ids[$1] = 1; next } $1 in ids { print $2, $3 }' \
-    "${site}/apk/${id}/${apk_arch}/packages.txt" "${site}/apk/${id}/packages.txt" |
-    sort -u | sort -k1,1 -k2,2Vr >"${work}/versions"
+  : >"${work}/versions"
+  for dir in "${apk_dirs[@]}"; do
+    dir="${dir%/}"
+    [[ -s "${dir}/${apk_arch}/Packages.adb" ]] || continue
+    # "<package> <version>" lines of this architecture's index.
+    awk 'NR == FNR { ids[$1] = 1; next } $1 in ids { print $2, $3 }' \
+      "${dir}/${apk_arch}/packages.txt" "${dir}/packages.txt" >>"${work}/versions"
+  done
+  # Newest first.
+  sort -u "${work}/versions" | sort -k1,1 -k2,2Vr >"${work}/versions.sorted"
+  mv "${work}/versions.sorted" "${work}/versions"
   no_versions apk
+  localize "${site}/apk/${id}.list" >"${work}/${id}.list"
   for image in ${apk_images}; do
     echo "::group::${id}: apk in ${image}"
     docker run --rm --network host "${docker_args[@]}" \
