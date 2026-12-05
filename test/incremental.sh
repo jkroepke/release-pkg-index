@@ -12,6 +12,9 @@
 # 5. That release is gone again: nothing downloaded, the fourth build of the APT and RPM
 #    indexes, so by-hash and the RPM snapshots keep only the last three.
 # 6. rpm leaves the formats: the RPM repository leaves the site.
+# 7. With name, both repositories share one repository: the ones of their own leave the
+#    site, the APT and RPM indexes hold the packages of both, the apk .list a line each.
+# 8. The same again: unchanged, nothing downloaded.
 #
 # It needs what the action installs, docker for apk mkndx, and the GitHub API.
 # Environment: GITHUB_TOKEN (optional), GITHUB_API_URL, GITHUB_SERVER_URL.
@@ -48,12 +51,12 @@ fail() {
   failed=1
 }
 
-# build <repositories> <tags, as alternatives of a regular expression> [formats]
+# build <repositories> <tags, as alternatives of a regular expression> [formats [name]]
 run=0
 build() {
   run=$((run + 1))
-  echo "::group::run ${run}: $1, tags $2, formats ${3:-apt rpm apk}"
-  REPOSITORIES="$1" TAG_PATTERN="^v($2)\$" FORMATS="${3:-apt rpm apk}" \
+  echo "::group::run ${run}: $1, tags $2, formats ${3:-apt rpm apk}, name ${4:-}"
+  REPOSITORIES="$1" TAG_PATTERN="^v($2)\$" FORMATS="${3:-apt rpm apk}" NAME="${4:-}" \
     scripts/build.sh "${site}" 2>&1 | tee "${work}/log"
   echo "::endgroup::"
 }
@@ -125,6 +128,30 @@ build "jkroepke/openvpn-auth-oauth2" "1\.28\.0|2\.3\.4" apt
 expect 0 "indexing the"
 [[ ! -e "${rpm}" && ! -e "${site}/rpm/openvpn-auth-oauth2.repo" ]] || fail "the RPM repository is still on the site"
 gpg --batch --verify "${apt}/InRelease" 2>/dev/null || fail "InRelease does not verify"
+
+build "jkroepke/openvpn-auth-oauth2 goreleaser/goreleaser" "1\.28\.0|2\.18\.3" "apt rpm apk" packages
+expect 1 "openvpn-auth-oauth2: no longer in the repositories"
+expect 1 "openvpn-auth-oauth2 v1.28.0: indexing the .deb assets"
+expect 1 "openvpn-auth-oauth2 v1.28.0: indexing the .rpm assets"
+expect 1 "packages/goreleaser: apk index for x86_64 with 1 packages"
+merged="${site}/apt/packages"
+for file in apt/openvpn-auth-oauth2 apt/openvpn-auth-oauth2.sources state/openvpn-auth-oauth2.txt; do
+  [[ ! -e "${site}/${file}" ]] || fail "${file} is still on the site"
+done
+# goreleaser has another owner: the packages are relative to the GitHub server.
+grep -q '^Filename: jkroepke/openvpn-auth-oauth2/releases/download/v1\.28\.0/' "${merged}/Packages" ||
+  fail "the merged Packages lacks openvpn-auth-oauth2 v1.28.0"
+[[ -s "${merged}/sources/openvpn-auth-oauth2/v1.28.0.Packages" ]] || fail "no per-repository APT cache"
+# shellcheck disable=SC2016 # apk expands ${APK_ARCH}.
+grep -qF '/apk/packages/goreleaser/${APK_ARCH}/Packages.adb' "${site}/apk/packages.list" ||
+  fail "apk/packages.list lacks goreleaser"
+[[ -s "${site}/apk/packages/goreleaser/x86_64/Packages.adb" ]] || fail "no apk index of goreleaser"
+gpg --batch --verify "${merged}/InRelease" 2>/dev/null || fail "the merged InRelease does not verify"
+
+build "jkroepke/openvpn-auth-oauth2 goreleaser/goreleaser" "1\.28\.0|2\.18\.3" "apt rpm apk" packages
+expect 1 "packages: unchanged"
+expect 0 "indexing the"
+expect 0 "downloading"
 
 if ((failed)); then
   exit 1

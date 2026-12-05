@@ -57,7 +57,8 @@ own.
 - Commits to the Pages branch through the GitHub API, signed by GitHub (Verified)
 - `.sources`, `.repo` and `.list` files, and an optional `index.html` with install
   instructions
-- Several repositories, also of other owners, on one site
+- Several repositories, also of other owners, on one site, each on its own or all in
+  one repository
 
 ## Prerequisites
 
@@ -196,7 +197,25 @@ Community builds of several tools in one place. The `publish` job of the
 ```
 
 The repository names (without the owner) must be unique; they name the repositories on
-the site.
+the site, and users install one `.sources` or `.repo` file per tool.
+
+With `name`, all of them share one repository of that name instead, and one `.sources`,
+`.repo` and `.list` file installs every tool:
+
+```yaml
+        with:
+          repositories: |
+            podman-container-tools-community/skopeo
+            podman-container-tools-community/buildah
+            podman-container-tools-community/podman
+          name: podman-tools
+```
+
+The APT and RPM repositories each have one index for all of them. An apk v3 index takes
+one download URL template per architecture, so the apk repository has an index per
+repository, and its `.list` file a line for each. Changing `name` later moves the
+repositories on the site: the `.sources`, `.repo` and `.list` files users installed
+before stop working.
 
 ### apk repositories
 
@@ -273,6 +292,7 @@ The following inputs can be used as `step.with` keys. A `Bool` input takes `true
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
 | `repositories` | List | (required) | `owner/repo` entries, separated by whitespace or newlines. The repository names must be unique. |
+| `name` | String | | One repository of this name for the packages of all `repositories`. Empty: one repository per entry, named after it. See [Several repositories](#several-repositories). |
 | `publish` | Bool | `false` | `true` publishes. `false` builds and tests with a throwaway key. |
 | `force` | Bool | `false` | `true` rebuilds every index and drops the per-release caches, so every package is downloaded again. Runs that do not publish always rebuild, from the caches. |
 | `gpg-private-key` | String | | Armored private key that signs the indices. Needed when publishing. |
@@ -304,7 +324,7 @@ The following inputs can be used as `step.with` keys. A `Bool` input takes `true
 
 | Name | Type | Description |
 | --- | --- | --- |
-| `changed` | String | The repository names that were rebuilt, separated by spaces |
+| `changed` | String | The names of the repositories on the site that were rebuilt (`name`, or the repository names), separated by spaces |
 | `site` | String | The path of the built site |
 
 The action runs on Ubuntu runners. It installs `apt-utils`, `createrepo-c`, `rpm`, `jq`,
@@ -385,7 +405,7 @@ index are not downloaded again.
 ### Layout of the Pages site
 
 Everything is under `site-path` (the root of the branch by default). For each repository
-`<repo>` (the name without the owner):
+`<repo>` (the name without the owner), or for `name` alone:
 
 | Path | Content |
 | --- | --- |
@@ -395,9 +415,9 @@ Everything is under `site-path` (the root of the branch by default). For each re
 | `rpm/<repo>/mirrorlist` | The mirror list of the `.repo` file: the newest snapshot, then `https://github.com/<owner>/` |
 | `rpm/<repo>/snapshots/<hash>/repodata/` | The RPM metadata of each of the last three builds, never changed once written; `snapshots/generations` lists them |
 | `rpm/<repo>/repodata/` | The newest RPM metadata, with the files of the last three builds (listed in `repodata/generations`), and `repomd.xml.key`, for `zypper addrepo` with the URL and older `.repo` files |
-| `rpm/<repo>/releases/<tag>/` | per-release cache |
+| `rpm/<repo>/releases/<tag>/` | per-release cache; with `name` in `sources/<source>/<tag>/`, also for APT |
 | `apk/<repo>.list` | the line for `/etc/apk/repositories.d/` |
-| `apk/<repo>/<arch>/Packages.adb` | apk v3 index, with caches next to it |
+| `apk/<repo>/<arch>/Packages.adb` | apk v3 index, with caches next to it; with `name` `apk/<name>/<source>/<arch>/Packages.adb` per repository |
 | `apk/<key name>` | the apk public key |
 | `state/<repo>.txt` | settings and release assets the indices were built from |
 | `state/site-files.list` | the files that `site-files`, `.nojekyll` and `create-index-page` added, so the ones no longer added leave the site |

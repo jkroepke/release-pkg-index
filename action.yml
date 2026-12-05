@@ -9,9 +9,14 @@ inputs:
   repositories:
     description: >-
       The repositories whose releases to index, as owner/repo entries separated by
-      whitespace or newlines. Each one gets its own APT and RPM repository, named after
-      the repository name, so the names must be unique.
+      whitespace or newlines. Each one gets its own APT, RPM and apk repository, named
+      after the repository name, unless name is set. The names must be unique.
     required: true
+  name:
+    description: >-
+      One APT, RPM and apk repository of this name for the packages of all repositories,
+      for example tools. Empty: one repository per entry of repositories.
+    default: ""
   publish:
     description: >-
       true pushes the Pages branch. false builds and tests with a throwaway key and publishes nothing, as for pull requests.
@@ -114,7 +119,7 @@ inputs:
 
 outputs:
   changed:
-    description: The repository names whose indexes were rebuilt, separated by spaces.
+    description: The names of the repositories on the site whose indexes were rebuilt, separated by spaces.
     value: ${{ steps.build.outputs.changed }}
   site:
     description: Path of the built Pages site.
@@ -271,6 +276,7 @@ runs:
       shell: bash
       env:
         REPOSITORIES: ${{ inputs.repositories }}
+        NAME: ${{ inputs.name }}
         GNUPGHOME: ${{ runner.temp }}/release-pkg-index/gnupg
         SITE_PATH: ${{ inputs.site-path }}
         TAG_PATTERN: ${{ inputs.tag-pattern }}

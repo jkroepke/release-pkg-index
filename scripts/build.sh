@@ -6,20 +6,27 @@
 #   scripts/build.sh <site>
 #
 # <site> is the GitHub Pages site (a checkout of the Pages branch, empty on the first
-# run). For every repository <id> (its name without the owner) it gets:
+# run). Every repository gets its own APT, RPM and apk repository <id>, its name without
+# the owner; with NAME, all of them share one repository <id> = NAME, and the
+# per-release caches of each are in sources/<name>/ instead of releases/. The site gets:
 #   rpm/<id>/repodata/          the merged RPM repository; each package carries an
 #                               xml:base of its release download URL
 #   rpm/<id>/releases/<tag>/    the RPM metadata of one release (cache)
+#   rpm/<id>/sources/<name>/<tag>/  the same with NAME, per repository
 #   apt/<id>/releases/<tag>.Packages  the APT stanzas of one release (cache)
+#   apt/<id>/sources/<name>/<tag>.Packages  the same with NAME, per repository
 #   apt/<id>/Packages, ...      the APT index (Packages, Packages.xz, Release, InRelease,
 #                               Release.gpg)
 #   apt/<id>/by-hash/SHA512/    Packages and Packages.xz by hash, of the last builds
 #   apt/<id>/mirrors.txt        the mirror list for apt's mirror+ method
 #   apt/<id>.sources, rpm/<id>.repo, gpg.asc
-#   apk/<id>/<arch>/Packages.adb, apk/<id>.list, apk/<key name>  see scripts/apk-index.sh
+#   apk/<id>/<arch>/Packages.adb, apk/<id>.list, apk/<key name>  see scripts/apk-index.sh;
+#                               with NAME apk/<id>/<name>/<arch>/Packages.adb per
+#                               repository, and apk/<id>.list has a line for each: an apk
+#                               v3 index has one download URL template per architecture
 #   state/<id>.txt              the settings and release assets the indexes were built
 #                               from
-# A run skips a repository whose release assets and settings did not change. It only
+# A run skips an <id> whose release assets and settings did not change. It only
 # downloads the packages of releases it has no metadata for yet: each release's cache
 # carries a key of its asset IDs and the settings that shape it, so a re-uploaded asset
 # (new ID), an asset added later or a changed filter rebuilds that release. A repository
@@ -35,6 +42,8 @@
 #
 # Environment:
 #   REPOSITORIES        owner/repo entries, separated by whitespace (required)
+#   NAME                one repository of this name for the packages of all of them
+#                       (optional; default one repository per entry, named after it)
 #   GITHUB_REPOSITORY   the repository that publishes the indexes, owner/name (required)
 #   PAGES_URL           URL of the Pages site (default https://<owner>.github.io/<name>,
 #                       https://<owner>.github.io for <owner>.github.io)
@@ -73,6 +82,7 @@ if [[ -n "${links}" ]]; then
 fi
 # Split on whitespace without globbing: with nullglob a stray * or ? would drop an entry.
 read -r -d '' -a repositories <<<"${REPOSITORIES:?REPOSITORIES is required}" || true
+merge_name="${NAME:-}"
 repository="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 owner="${repository%%/*}"
 name="${repository#*/}"
@@ -197,17 +207,57 @@ download() {
     done
 }
 
-# apt resolves a flat repository's Filename relative to the URI. The URI is
-# <server>/<owner>/ when the repository has the owner of this repository, so the paths
-# stay short and the .sources of earlier single-owner setups keep working, and <server>/
-# otherwise.
+# apt resolves a flat repository's Filename relative to the URI, and zypper takes the
+# packages from the same base. The URI is <server>/<owner>/ when the repositories of
+# <id> all have the owner of this repository, so the paths stay short and the .sources
+# of earlier single-owner setups keep working, and <server>/ otherwise.
+#   apt_base <owner/repo>...
 apt_base() {
-  local repo="$1"
-  if [[ "${repo%%/*}" == "${owner}" ]]; then
-    echo "${server}/${owner}/"
+  local repo
+  for repo in "$@"; do
+    if [[ "${repo%%/*}" != "${owner}" ]]; then
+      echo "${server}/"
+      return
+    fi
+  done
+  echo "${server}/${owner}/"
+}
+
+# The directory of the per-release caches of <repo> below <dir> (apt/<id> or rpm/<id>):
+# releases/, or sources/<name>/ with NAME, as the repositories share tags.
+cache_dir() {
+  local dir="$1" repo="$2"
+  if [[ -n "${merge_name}" ]]; then
+    echo "${dir}/sources/${repo#*/}"
   else
-    echo "${server}/"
+    echo "${dir}/releases"
   fi
+}
+
+# Removes the caches below <dir> of the other layout and, with NAME, of the repositories
+# without releases of the format: prune_caches <dir> <owner/repo>...
+prune_caches() {
+  local dir="$1" cache
+  shift
+  if [[ -z "${merge_name}" ]]; then
+    rm -rf "${dir}/sources"
+    return
+  fi
+  rm -rf "${dir}/releases"
+  for cache in "${dir}/sources"/*/; do
+    cache="${cache%/}"
+    printf '%s\n' "${@#*/}" | grep -qxF "${cache##*/}" || rm -rf "${cache}"
+  done
+}
+
+# The repositories of the current <id> that have releases with <ext> assets.
+with_format() {
+  local ext="$1" repo
+  for repo in "${sources[@]}"; do
+    if [[ -n "${tags_of["${repo} ${ext}"]}" ]]; then
+      echo "${repo}"
+    fi
+  done
 }
 
 # The path of a release download of <repo> below apt_base.
@@ -238,41 +288,51 @@ keep_generations() {
 }
 
 apt_index() {
-  local id="$1" repo="$2" tags="$3" assets="$4"
-  local tag cached key cache="${site}/apt/${id}/releases" dir="${site}/apt/${id}" archs base
-  base="$(apt_base "${repo}")"
-  if [[ "${REFRESH:-false}" == true ]]; then
-    rm -rf "${cache}"
-  fi
-  mkdir -p "${cache}"
+  local id="$1" base="$2" description="$3"
+  local repo tags assets tag cached key cache dir="${site}/apt/${id}" archs
+  local repos=()
+  mapfile -t repos < <(with_format deb)
+  mkdir -p "${dir}"
+  prune_caches "${dir}" "${repos[@]}"
   # The index files of the last build, and of an earlier layout, go.
   find "${dir}" -mindepth 1 -maxdepth 1 -type f -delete
-  for tag in ${tags}; do
-    cached="${cache}/${tag}.Packages"
-    key="$(cache_key "${tag}" deb "${assets}" "base=${base}")"
-    if [[ -s "${cached}" ]] && cache_valid "${cache}/${tag}.key" "${key}" "${id}" "${tag}" deb; then
-      continue
+  : >"${work}/Packages.all"
+  for repo in "${repos[@]}"; do
+    tags="${tags_of["${repo} deb"]}"
+    assets="${assets_of["${repo}"]}"
+    cache="$(cache_dir "${dir}" "${repo}")"
+    if [[ "${REFRESH:-false}" == true ]]; then
+      rm -rf "${cache}"
     fi
-    rm -f "${cache}/${tag}.key"
-    echo "${id} ${tag}: indexing the .deb assets"
-    download "${tag}" deb "${work}/deb/${tag}" "${assets}"
-    # Run in the parent directory, the stanzas get Filename: <tag>/<file>.deb.
-    (cd "${work}/deb" && apt-ftparchive packages "${tag}") |
-      sed "s#^Filename: #Filename: $(release_path "${repo}" "${base}")#" \
-        >"${work}/Packages"
-    mv "${work}/Packages" "${cached}"
-    printf '%s\n' "${key}" >"${cache}/${tag}.key"
-    rm -rf "${work}/deb/${tag}"
+    mkdir -p "${cache}"
+    for tag in ${tags}; do
+      cached="${cache}/${tag}.Packages"
+      key="$(cache_key "${tag}" deb "${assets}" "base=${base}")"
+      if [[ -s "${cached}" ]] && cache_valid "${cache}/${tag}.key" "${key}" "${repo#*/}" "${tag}" deb; then
+        continue
+      fi
+      rm -f "${cache}/${tag}.key"
+      echo "${repo#*/} ${tag}: indexing the .deb assets"
+      download "${tag}" deb "${work}/deb/${tag}" "${assets}"
+      # Run in the parent directory, the stanzas get Filename: <tag>/<file>.deb.
+      (cd "${work}/deb" && apt-ftparchive packages "${tag}") |
+        sed "s#^Filename: #Filename: $(release_path "${repo}" "${base}")#" \
+          >"${work}/Packages"
+      mv "${work}/Packages" "${cached}"
+      printf '%s\n' "${key}" >"${cache}/${tag}.key"
+      rm -rf "${work}/deb/${tag}"
+    done
+    # Releases that are gone upstream leave the index.
+    for cached in "${cache}"/*.Packages; do
+      tag="$(basename "${cached}" .Packages)"
+      grep -qxF "${tag}" <<<"${tags}" || rm -f "${cached}" "${cache}/${tag}.key"
+    done
+    # apt-ftparchive ends every stanza with an empty line.
+    for tag in ${tags}; do
+      cat "${cache}/${tag}.Packages"
+    done >>"${work}/Packages.all"
   done
-  # Releases that are gone upstream leave the index.
-  for cached in "${cache}"/*.Packages; do
-    tag="$(basename "${cached}" .Packages)"
-    grep -qxF "${tag}" <<<"${tags}" || rm -f "${cached}" "${cache}/${tag}.key"
-  done
-  # apt-ftparchive ends every stanza with an empty line.
-  for tag in ${tags}; do
-    cat "${cache}/${tag}.Packages"
-  done >"${dir}/Packages"
+  mv "${work}/Packages.all" "${dir}/Packages"
   xz -9 --keep --force "${dir}/Packages"
   # apt fetches the index files by their hash (Acquire-By-Hash), the strongest one in
   # Release. That works for flat repositories too: ./by-hash/SHA512/<hash>.
@@ -292,7 +352,7 @@ apt_index() {
       -o "APT::FTPArchive::Release::Origin=${owner}" \
       -o "APT::FTPArchive::Release::Label=${id}" \
       -o "APT::FTPArchive::Release::Architectures=${archs}" \
-      -o "APT::FTPArchive::Release::Description=${id} from ${repo}" \
+      -o "APT::FTPArchive::Release::Description=${id} from ${description}" \
       -o "APT::FTPArchive::Release::Acquire-By-Hash=yes" \
       -o "APT::FTPArchive::Release::Default-Patterns=false" \
       -o "APT::FTPArchive::Release::Patterns::=Packages" \
@@ -317,55 +377,62 @@ EOF
 }
 
 rpm_repo() {
-  local id="$1" repo="$2" tags="$3" assets="$4"
-  local tag meta key rpm status file dir="${site}/rpm/${id}" base
-  base="$(apt_base "${repo}")"
-  if [[ "${REFRESH:-false}" == true ]]; then
-    rm -rf "${dir}/releases"
-  fi
-  # Caches of the layout before the cache keys.
-  rm -f "${dir}/releases/.layout"
-  mkdir -p "${dir}/releases"
-  for tag in ${tags}; do
-    meta="${dir}/releases/${tag}"
-    # The layout: xml:base and the relative location of each package.
-    key="$(cache_key "${tag}" rpm "${assets}" "layout=${rpm_layout} base=${base} unsigned=${skip_unsigned_rpms}")"
-    if [[ -s "${meta}/repodata/repomd.xml" ]] && cache_valid "${meta}/.key" "${key}" "${id}" "${tag}" rpm; then
-      continue
+  local id="$1" base="$2"
+  local repo tags assets cache tag meta key rpm status file dir="${site}/rpm/${id}"
+  local repos=() merge=()
+  mapfile -t repos < <(with_format rpm)
+  mkdir -p "${dir}"
+  prune_caches "${dir}" "${repos[@]}"
+  for repo in "${repos[@]}"; do
+    tags="${tags_of["${repo} rpm"]}"
+    assets="${assets_of["${repo}"]}"
+    cache="$(cache_dir "${dir}" "${repo}")"
+    if [[ "${REFRESH:-false}" == true ]]; then
+      rm -rf "${cache}"
     fi
-    rm -rf "${meta}"
-    echo "${id} ${tag}: indexing the .rpm assets"
-    download "${tag}" rpm "${work}/rpm/${tag}" "${assets}"
-    if [[ "${skip_unsigned_rpms}" == true ]]; then
-      for rpm in "${work}/rpm/${tag}"/*.rpm; do
-        status=0
-        python3 -I "${script_dir}/rpm-signed.py" "${rpm}" || status=$?
-        if [[ "${status}" -gt 1 ]]; then
-          exit 1
-        elif [[ "${status}" -eq 1 ]]; then
-          echo "::warning::${id} ${tag}: ${rpm##*/} is not signed, leaving it out (skip-unsigned-rpms)"
-          rm -f "${rpm}"
-        fi
-      done
-    fi
-    mkdir -p "${meta}"
-    # dnf takes the location from xml:base (the base) and href (the rest of the URL),
-    # zypper ignores xml:base: Pages has no package and answers 404, and zypper takes
-    # the next baseurl of the .repo file, the base.
-    createrepo_c --quiet --no-database --simple-md-filenames \
-      --baseurl "${base}" \
-      --location-prefix "$(release_path "${repo}" "${base}")${tag}/" \
-      --outputdir "${meta}" "${work}/rpm/${tag}"
-    printf '%s\n' "${key}" >"${meta}/.key"
-    rm -rf "${work}/rpm/${tag}"
-  done
-  for meta in "${dir}/releases"/*/; do
-    tag="$(basename "${meta}")"
-    grep -qxF "${tag}" <<<"${tags}" || rm -rf "${meta}"
-  done
-  local merge=()
-  for tag in ${tags}; do
-    merge+=(--repo "file://${dir}/releases/${tag}/")
+    # Caches of the layout before the cache keys.
+    rm -f "${cache}/.layout"
+    mkdir -p "${cache}"
+    for tag in ${tags}; do
+      meta="${cache}/${tag}"
+      # The layout: xml:base and the relative location of each package.
+      key="$(cache_key "${tag}" rpm "${assets}" "layout=${rpm_layout} base=${base} unsigned=${skip_unsigned_rpms}")"
+      if [[ -s "${meta}/repodata/repomd.xml" ]] && cache_valid "${meta}/.key" "${key}" "${repo#*/}" "${tag}" rpm; then
+        continue
+      fi
+      rm -rf "${meta}"
+      echo "${repo#*/} ${tag}: indexing the .rpm assets"
+      download "${tag}" rpm "${work}/rpm/${tag}" "${assets}"
+      if [[ "${skip_unsigned_rpms}" == true ]]; then
+        for rpm in "${work}/rpm/${tag}"/*.rpm; do
+          status=0
+          python3 -I "${script_dir}/rpm-signed.py" "${rpm}" || status=$?
+          if [[ "${status}" -gt 1 ]]; then
+            exit 1
+          elif [[ "${status}" -eq 1 ]]; then
+            echo "::warning::${repo#*/} ${tag}: ${rpm##*/} is not signed, leaving it out (skip-unsigned-rpms)"
+            rm -f "${rpm}"
+          fi
+        done
+      fi
+      mkdir -p "${meta}"
+      # dnf takes the location from xml:base (the base) and href (the rest of the URL),
+      # zypper ignores xml:base: Pages has no package and answers 404, and zypper takes
+      # the next baseurl of the .repo file, the base.
+      createrepo_c --quiet --no-database --simple-md-filenames \
+        --baseurl "${base}" \
+        --location-prefix "$(release_path "${repo}" "${base}")${tag}/" \
+        --outputdir "${meta}" "${work}/rpm/${tag}"
+      printf '%s\n' "${key}" >"${meta}/.key"
+      rm -rf "${work}/rpm/${tag}"
+    done
+    for meta in "${cache}"/*/; do
+      tag="$(basename "${meta}")"
+      grep -qxF "${tag}" <<<"${tags}" || rm -rf "${meta}"
+    done
+    for tag in ${tags}; do
+      merge+=(--repo "file://${cache}/${tag}/")
+    done
   done
   rm -rf "${work}/merged"
   # mergerepo_c keeps each package's xml:base. --all: every version, not only the newest.
@@ -418,14 +485,64 @@ rpm_repo() {
   } >"${site}/rpm/${id}.repo"
 }
 
+# The apk indexes of <id>, see scripts/apk-index.sh. An apk v3 index has one download
+# URL template per architecture, and the URLs carry the repository, so with NAME every
+# repository gets its own indexes in apk/<id>/<name>/, and apk/<id>.list a line for each.
+apk_repo() {
+  local id="$1"
+  local repo entry dir="${site}/apk/${id}"
+  local repos=()
+  mapfile -t repos < <(with_format apk)
+  if [[ -z "${merge_name}" ]]; then
+    rm -f "${dir}"/*.list
+    awk '$2 ~ /\.apk$/' <<<"${assets_of["${sources[0]}"]}" >"${work}/apk-assets.txt"
+    PAGES_URL="${pages_url}" GITHUB_SERVER_URL="${server}" \
+      "${script_dir}/apk-index.sh" "${site}" "${id}" "${sources[0]}" "${work}/apk-assets.txt"
+    return
+  fi
+  # The indexes of the layout without NAME, and of repositories without .apk assets.
+  mkdir -p "${dir}"
+  for entry in "${dir}"/*; do
+    printf '%s\n' "${repos[@]#*/}" | grep -qxF "${entry##*/}" || rm -rf "${entry}"
+  done
+  for repo in "${repos[@]}"; do
+    awk '$2 ~ /\.apk$/' <<<"${assets_of["${repo}"]}" >"${work}/apk-assets.txt"
+    PAGES_URL="${pages_url}" GITHUB_SERVER_URL="${server}" \
+      "${script_dir}/apk-index.sh" "${site}" "${id}/${repo#*/}" "${repo}" "${work}/apk-assets.txt"
+  done
+  local lists=("${dir}"/*.list)
+  if ((${#lists[@]} == 0)); then
+    rm -rf "${dir}" "${site}/apk/${id}.list"
+    return
+  fi
+  cat "${lists[@]}" >"${site}/apk/${id}.list"
+  rm -f "${lists[@]}"
+}
+
 rpm_layout=2
 
+for repo in "${repositories[@]}"; do
+  if [[ ! "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    echo "::error::${repo} is not an owner/repo entry"
+    exit 1
+  fi
+done
 # Repository names become directory names and tags; two owners with the same repository
 # name would share them.
-ids="$(for repo in "${repositories[@]}"; do echo "${repo#*/}"; done)"
-if [[ -n "$(sort <<<"${ids}" | uniq -d)" ]]; then
-  echo "::error::repository names must be unique: $(sort <<<"${ids}" | uniq -d | xargs)"
+names="$(for repo in "${repositories[@]}"; do echo "${repo#*/}"; done)"
+if [[ -n "$(sort <<<"${names}" | uniq -d)" ]]; then
+  echo "::error::repository names must be unique: $(sort <<<"${names}" | uniq -d | xargs)"
   exit 1
+fi
+# The repositories on the site: one per entry, or NAME for all of them.
+if [[ -n "${merge_name}" ]]; then
+  if [[ ! "${merge_name}" =~ ^[A-Za-z0-9_.-]+$ || "${merge_name}" == . || "${merge_name}" == .. ]]; then
+    echo "::error::name ${merge_name} is not a plain file name"
+    exit 1
+  fi
+  ids="${merge_name}"
+else
+  ids="${names}"
 fi
 
 mkdir -p "${site}/state"
@@ -449,69 +566,105 @@ for state in "${site}/state"/*.txt; do
     "${site}/apk/${id}" "${site}/apk/${id}.list" "${state}"
 done
 
+# Removes the indices of <id> in the formats given: remove <id> <format>...
+remove() {
+  local id="$1" format
+  shift
+  for format in "$@"; do
+    case "${format}" in
+    apt) rm -rf "${site}/apt/${id}" "${site}/apt/${id}.sources" ;;
+    rpm) rm -rf "${site}/rpm/${id}" "${site}/rpm/${id}.repo" ;;
+    apk) rm -rf "${site}/apk/${id}" "${site}/apk/${id}.list" ;;
+    esac
+  done
+}
+
 changed=()
 indexed=0
-for repo in "${repositories[@]}"; do
-  if [[ ! "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-    echo "::error::${repo} is not an owner/repo entry"
-    exit 1
+declare -A assets_of tags_of
+for id in ${ids}; do
+  if [[ -n "${merge_name}" ]]; then
+    sources=("${repositories[@]}")
+  else
+    for repo in "${repositories[@]}"; do
+      [[ "${repo#*/}" != "${id}" ]] || sources=("${repo}")
+    done
   fi
-  id="${repo#*/}"
-  assets="$(releases "${repo}")"
-  # A tag becomes a file or directory name in the caches.
-  slashed="$(awk '$1 ~ /\// { print $1 }' <<<"${assets}" | sort -u | xargs)"
-  if [[ -n "${slashed}" ]]; then
-    echo "::error::${repo}: tags with a slash can't be indexed, narrow tag-pattern: ${slashed}"
-    exit 1
-  fi
-  deb_tags="$(awk '$2 ~ /\.deb$/ { print $1 }' <<<"${assets}" | sort -uV)"
-  rpm_tags="$(awk '$2 ~ /\.rpm$/ { print $1 }' <<<"${assets}" | sort -uV)"
-  apk_tags="$(awk '$2 ~ /\.apk$/ { print $1 }' <<<"${assets}" | sort -uV)"
-  if [[ -z "${deb_tags}" && -z "${rpm_tags}" && -z "${apk_tags}" ]]; then
-    # One repository without packages, for example a new one, doesn't hold up the others.
-    echo "::warning::no releases with assets of the formats ${formats[*]} in ${repo}, leaving it out"
+  assets_of=()
+  tags_of=()
+  state="${settings}"
+  deb_tags="" rpm_tags="" apk_tags=""
+  for repo in "${sources[@]}"; do
+    assets="$(releases "${repo}")"
+    # A tag becomes a file or directory name in the caches.
+    slashed="$(awk '$1 ~ /\// { print $1 }' <<<"${assets}" | sort -u | xargs)"
+    if [[ -n "${slashed}" ]]; then
+      echo "::error::${repo}: tags with a slash can't be indexed, narrow tag-pattern: ${slashed}"
+      exit 1
+    fi
+    for ext in deb rpm apk; do
+      tags_of["${repo} ${ext}"]="$(awk -v ext="${ext}" '$2 ~ ("\\." ext "$") { print $1 }' <<<"${assets}" | sort -uV)"
+    done
+    if [[ -z "${tags_of["${repo} deb"]}${tags_of["${repo} rpm"]}${tags_of["${repo} apk"]}" ]]; then
+      # One repository without packages, for example a new one, doesn't hold up the others.
+      echo "::warning::no releases with assets of the formats ${formats[*]} in ${repo}, leaving it out"
+      continue
+    fi
+    assets_of["${repo}"]="${assets}"
+    deb_tags+=" ${tags_of["${repo} deb"]}"
+    rpm_tags+=" ${tags_of["${repo} rpm"]}"
+    apk_tags+=" ${tags_of["${repo} apk"]}"
+    # One repository of its own keeps the state of the layout before NAME.
+    if [[ -n "${merge_name}" ]]; then
+      state+=$'\n'"$(awk -v repo="${repo}" '{ print repo, $1, $2, $4 }' <<<"${assets}")"
+    else
+      state+=$'\n'"$(awk '{ print $1, $2, $4 }' <<<"${assets}")"
+    fi
+  done
+  deb_tags="$(xargs <<<"${deb_tags}")"
+  rpm_tags="$(xargs <<<"${rpm_tags}")"
+  apk_tags="$(xargs <<<"${apk_tags}")"
+  if [[ -z "${deb_tags}${rpm_tags}${apk_tags}" ]]; then
     if [[ -f "${site}/state/${id}.txt" ]]; then
-      rm -rf "${site}/apt/${id}" "${site}/apt/${id}.sources" "${site}/rpm/${id}" "${site}/rpm/${id}.repo" \
-        "${site}/apk/${id}" "${site}/apk/${id}.list" "${site}/state/${id}.txt"
+      remove "${id}" apt rpm apk
+      rm -f "${site}/state/${id}.txt"
     fi
     continue
   fi
   indexed=$((indexed + 1))
-  state="$(printf '%s\n' "${settings}" && awk '{ print $1, $2, $4 }' <<<"${assets}")"
   if [[ "${FORCE:-false}" != true && -f "${site}/state/${id}.txt" ]] &&
     [[ "$(cat "${site}/state/${id}.txt")" == "${state}" ]]; then
     echo "${id}: unchanged"
     continue
   fi
-  # A format the repository no longer has leaves the site.
-  if [[ -z "${deb_tags}" ]]; then
-    rm -rf "${site}/apt/${id}" "${site}/apt/${id}.sources"
-  fi
-  if [[ -z "${rpm_tags}" ]]; then
-    rm -rf "${site}/rpm/${id}" "${site}/rpm/${id}.repo"
-  fi
-  if [[ -z "${apk_tags}" ]]; then
-    rm -rf "${site}/apk/${id}" "${site}/apk/${id}.list"
-  fi
+  # A format the repositories no longer have leaves the site.
+  [[ -n "${deb_tags}" ]] || remove "${id}" apt
+  [[ -n "${rpm_tags}" ]] || remove "${id}" rpm
+  [[ -n "${apk_tags}" ]] || remove "${id}" apk
   echo "${id}: building indices for $(wc -w <<<"${deb_tags}") releases with .deb," \
     "$(wc -w <<<"${rpm_tags}") with .rpm, $(wc -w <<<"${apk_tags}") with .apk"
+  # Only the repositories with packages shape the base and the description.
+  mapfile -t sources < <(printf '%s\n' "${sources[@]}" | while read -r repo; do
+    [[ -z "${assets_of["${repo}"]+set}" ]] || echo "${repo}"
+  done)
+  base="$(apt_base "${sources[@]}")"
+  description="$(IFS=, && echo "${sources[*]}")"
+  description="${description//,/, }"
   if [[ -n "${deb_tags}" ]]; then
-    apt_index "${id}" "${repo}" "${deb_tags}" "${assets}"
+    apt_index "${id}" "${base}" "${description}"
   fi
   if [[ -n "${rpm_tags}" ]]; then
-    rpm_repo "${id}" "${repo}" "${rpm_tags}" "${assets}"
+    rpm_repo "${id}" "${base}"
   fi
   if [[ -n "${apk_tags}" ]]; then
     if [[ -z "${APK_KEY:-}" ]]; then
-      echo "::error::${repo} has .apk assets: set apk-private-key, or leave apk out of formats"
+      echo "::error::${id} has .apk assets: set apk-private-key, or leave apk out of formats"
       exit 1
     fi
     if [[ "${APK_KEY_GIVEN:-true}" != true ]]; then
-      echo "::warning::${repo} has .apk assets and apk-private-key is not set: this run signs with a throwaway key, publishing needs apk-private-key, or apk left out of formats"
+      echo "::warning::${id} has .apk assets and apk-private-key is not set: this run signs with a throwaway key, publishing needs apk-private-key, or apk left out of formats"
     fi
-    awk '$2 ~ /\.apk$/' <<<"${assets}" >"${work}/apk-assets.txt"
-    PAGES_URL="${pages_url}" GITHUB_SERVER_URL="${server}" \
-      "${script_dir}/apk-index.sh" "${site}" "${id}" "${repo}" "${work}/apk-assets.txt"
+    apk_repo "${id}"
   fi
   printf '%s\n' "${state}" >"${site}/state/${id}.txt"
   changed+=("${id}")
