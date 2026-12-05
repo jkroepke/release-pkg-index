@@ -27,13 +27,16 @@ fi
 # Without the package's scriptlets: they often call systemctl, and a container has no
 # systemd.
 remove() { rpm -e --noscripts --nodeps "$1"; }
+# A version an earlier package pulled in as a dependency is installed already: dnf and
+# zypper then have nothing to resolve, and the check above would skip it.
+installable() { rpm -q "$1" >/dev/null 2>&1 || resolves "$1"; }
 for package in $(cut -d' ' -f1 /versions | uniq); do
   # No awk: the Tumbleweed image has none.
   versions="$(while read -r p v; do if [ "${p}" = "${package}" ]; then echo "${v}"; fi; done </versions)"
   newest="$(printf '%s\n' "${versions}" | head -n1)"
   installed=
   for version in ${versions}; do
-    resolves "${package}-${version}" || continue
+    installable "${package}-${version}" || continue
     echo "installing ${package} ${version}"
     install "${package}-${version}"
     installed="${version}"
