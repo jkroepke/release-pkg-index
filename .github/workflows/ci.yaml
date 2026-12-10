@@ -5,7 +5,8 @@ name: ci
 # set of their releases with a throwaway key and installs the newest and the oldest of them
 # in containers. The tag-pattern inputs pin these releases, so the runs don't grow with
 # every upstream release and a new upstream release can't break them. Nothing is
-# published, except to a throwaway branch. On main, the release job releases what passed.
+# published, except to a throwaway branch, and that not on pull requests. On main, the
+# release job releases what passed.
 
 on:
   pull_request:
@@ -206,14 +207,15 @@ jobs:
   # signs: a first run whose change is split into several commits, then a second one on
   # top of the branch it left, with a new release of one repository, and a third one
   # without any. With an apk repository, so apk-private-key is used as when publishing.
-  # The branch is deleted at the end. Pull requests from forks and from Dependabot get no
-  # write token and skip this job.
+  # The branch is deleted at the end. Not on pull requests: the job needs a token that
+  # can write to the repository, and no ruleset keeps such a token from moving the
+  # major tag (v1) that users of the action follow. On a pull request, code that nobody
+  # reviewed yet, such as a dependency update, would run with it. The job runs on main,
+  # where a failure holds the release back, and by hand on any branch (workflow_dispatch)
+  # for a change to the publishing path.
   publish:
     name: publish
-    if: >-
-      github.event_name != 'pull_request'
-      || (github.event.pull_request.head.repo.full_name == github.repository
-      && github.actor != 'dependabot[bot]')
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     permissions:
       contents: write # the self-test branch

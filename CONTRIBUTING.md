@@ -48,8 +48,11 @@ Each script in [`scripts`](scripts) also runs outside of Actions; see the commen
 the top of each. [`ci.yaml`](.github/workflows/ci.yaml) runs
 [super-linter](https://github.com/super-linter/super-linter), runs the action
 against real releases of other repositories, installs the packages in containers,
-publishes to a throwaway branch, and runs [`test/incremental.sh`](test/incremental.sh),
-which builds one site again and again as the runs after the first one do. On pull
+and runs [`test/incremental.sh`](test/incremental.sh),
+which builds one site again and again as the runs after the first one do. The job that
+publishes to a throwaway branch needs a write token, so it runs on `main` and by hand
+(Actions, ci, Run workflow, on your branch), not on pull requests: a maintainer starts
+it for a change to [`scripts/publish.py`](scripts/publish.py) or the publish step. On pull
 requests it also shows the release that the squash merge would cut. The `fail` job of
 that workflow fails when any other job failed, and is skipped otherwise. The branch ruleset requires it, the DCO
 check, and the title and label checks of
