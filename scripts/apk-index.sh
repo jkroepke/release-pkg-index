@@ -28,6 +28,8 @@
 #   APK_IMAGE          container image with apk-tools 3
 #   PAGES_URL          URL of the Pages site (required)
 #   GITHUB_SERVER_URL  default https://github.com
+#   ALLOWED_NAMES      the package names the repository may contribute, separated by
+#                      spaces, * for any characters; empty: any
 #   REFRESH            true builds the indexes without reusing the previous ones or
 #                      packages.txt, and downloads every package
 set -euo pipefail

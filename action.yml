@@ -10,7 +10,9 @@ inputs:
     description: >-
       The repositories whose releases to index, as owner/repo entries separated by
       whitespace or newlines. Each one gets its own APT, RPM and apk repository, named
-      after the repository name, unless name is set. The names must be unique.
+      after the repository name, unless name is set. The names must be unique. An entry
+      owner/repo: name, name restricts the repository to these package names (* matches
+      any characters); its packages with other names are left out with a warning.
     required: true
   name:
     description: >-
@@ -59,6 +61,12 @@ inputs:
   skip-unsigned-rpms:
     description: true leaves unsigned RPMs out of the index; the .repo files set gpgcheck=1, which refuses them.
     default: "true"
+  verify-package-signatures:
+    description: >-
+      true leaves every .deb and .rpm out of the index, with a warning, whose signature
+      was not made by a key of public-key-file, which it needs: apt trusts the signed
+      index and never checks a .deb itself. It includes skip-unsigned-rpms.
+    default: "false"
   rpm-priority:
     description: priority= of the .repo files, for example 10 to win over the distribution's packages. Empty leaves it out.
     default: ""
@@ -140,9 +148,11 @@ runs:
         SKIP_UNSIGNED_RPMS: ${{ inputs.skip-unsigned-rpms }}
         CREATE_INDEX_PAGE: ${{ inputs.create-index-page }}
         SMOKE_TEST: ${{ inputs.smoke-test }}
+        VERIFY_PACKAGE_SIGNATURES: ${{ inputs.verify-package-signatures }}
+        PUBLIC_KEY_FILE: ${{ inputs.public-key-file }}
       run: |
         failed=0
-        for input in publish force skip-unsigned-rpms create-index-page smoke-test; do
+        for input in publish force skip-unsigned-rpms create-index-page smoke-test verify-package-signatures; do
           var="${input//-/_}"
           var="${var^^}"
           value="${!var}"
@@ -151,6 +161,10 @@ runs:
             failed=1
           fi
         done
+        if [[ "${VERIFY_PACKAGE_SIGNATURES}" == true && -z "${PUBLIC_KEY_FILE}" ]]; then
+          echo "::error::verify-package-signatures needs public-key-file, the keys that sign the packages"
+          failed=1
+        fi
         exit "${failed}"
 
     - name: Prepare paths
@@ -200,6 +214,7 @@ runs:
         command -v jq >/dev/null || missing+=(jq)
         command -v xz >/dev/null || missing+=(xz-utils)
         command -v gpg >/dev/null || missing+=(gnupg)
+        command -v gpgv >/dev/null || missing+=(gpgv)
         command -v python3 >/dev/null || missing+=(python3)
         command -v curl >/dev/null || missing+=(curl)
         command -v git >/dev/null || missing+=(git)
@@ -284,6 +299,8 @@ runs:
         EXCLUDE_ASSETS: ${{ inputs.exclude-assets }}
         FORMATS: ${{ inputs.formats }}
         SKIP_UNSIGNED_RPMS: ${{ inputs.skip-unsigned-rpms }}
+        VERIFY_PACKAGES: ${{ inputs.verify-package-signatures }}
+        PACKAGE_KEYS: ${{ inputs.public-key-file }}
         RPM_PRIORITY: ${{ inputs.rpm-priority }}
         SITE_FILES: ${{ inputs.site-files }}
         CREATE_INDEX_PAGE: ${{ inputs.create-index-page }}

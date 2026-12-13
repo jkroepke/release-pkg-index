@@ -8,15 +8,20 @@
 Prints, per architecture, "spec <arch> <pkgname-spec>" and for every package of the
 index "pkg <arch> <asset id> <path> <size>", where <path> is the download URL that the
 spec gives, which mkndx also takes as the file path. The spec of an architecture is the
-one most of its packages fit; the others are left out with a warning.
+one most of its packages fit; the others are left out with a warning. So are packages
+whose name is none of ALLOWED_NAMES (separated by spaces, * for any characters), if set.
 """
 
 import collections
+import fnmatch
+import os
 import re
 import sys
 
 assets_file, packages_file, server, repo = sys.argv[1:5]
 base = f"{server.rstrip('/')}/{repo}/releases/download/"
+# build.sh allows only names and * in them.
+allowed = os.environ.get("ALLOWED_NAMES", "").split()
 
 assets = {}
 with open(assets_file) as f:
@@ -43,6 +48,10 @@ with open(packages_file) as f:
         if asset_id not in assets:
             continue
         tag, file, size = assets[asset_id]
+        if allowed and not any(fnmatch.fnmatchcase(name, p) for p in allowed):
+            print(f"::warning::{file} ({tag}): the package {name} is not one of the names "
+                  f"{repo} may contribute ({', '.join(allowed)}), leaving it out", file=sys.stderr)
+            continue
         if arch == "noarch":
             print(f"::warning::{file} ({tag}): noarch packages are not indexed", file=sys.stderr)
             continue

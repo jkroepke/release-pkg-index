@@ -41,7 +41,9 @@
 # (type:index) and the GitHub server for the packages (type:deb).
 #
 # Environment:
-#   REPOSITORIES        owner/repo entries, separated by whitespace (required)
+#   REPOSITORIES        owner/repo entries, separated by whitespace (required). An entry
+#                       may restrict the package names the repository contributes:
+#                       owner/repo:name,name or owner/repo: name name, see allowed_names
 #   NAME                one repository of this name for the packages of all of them
 #                       (optional; default one repository per entry, named after it)
 #   GITHUB_REPOSITORY   the repository that publishes the indexes, owner/name (required)
@@ -54,6 +56,10 @@
 #   FORMATS             the indices to build, of apt, rpm and apk (default all three); a
 #                       format left out leaves the site
 #   SKIP_UNSIGNED_RPMS  true (default) leaves unsigned RPMs out, gpgcheck=1 refuses them
+#   VERIFY_PACKAGES     true leaves out every .deb and .rpm whose signature no key of
+#                       PACKAGE_KEYS made, see scripts/verify-package.py
+#   PACKAGE_KEYS        armored public key file with the keys that sign the packages
+#                       (required with VERIFY_PACKAGES=true)
 #   RPM_PRIORITY        priority= line of the .repo files (optional)
 #   PUBLIC_KEY          armored public key file to publish as gpg.asc (required)
 #   GPG_FINGERPRINT     key that signs InRelease, Release.gpg and repomd.xml.asc; unset
@@ -81,7 +87,52 @@ if [[ -n "${links}" ]]; then
   exit 1
 fi
 # Split on whitespace without globbing: with nullglob a stray * or ? would drop an entry.
-read -r -d '' -a repositories <<<"${REPOSITORIES:?REPOSITORIES is required}" || true
+read -r -d '' -a entries <<<"${REPOSITORIES:?REPOSITORIES is required}" || true
+# An entry is owner/repo, or owner/repo: followed by the package names the repository
+# may contribute, separated by commas or whitespace, up to the next owner/repo: names
+# have no slash. allowed_names[<owner/repo>] holds them separated by spaces; a repository
+# without it contributes any package.
+repositories=()
+declare -A allowed_names=()
+current=""
+for entry in "${entries[@]}"; do
+  names=""
+  if [[ "${entry}" == */* ]]; then
+    repo="${entry%%:*}"
+    if [[ ! "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+      echo "::error::${repo} is not an owner/repo entry"
+      exit 1
+    fi
+    repositories+=("${repo}")
+    current=""
+    if [[ "${entry}" == *:* ]]; then
+      current="${repo}"
+      allowed_names["${repo}"]=""
+      names="${entry#*:}"
+    fi
+  elif [[ -n "${current}" ]]; then
+    names="${entry}"
+  else
+    echo "::error::${entry} is not an owner/repo entry"
+    exit 1
+  fi
+  # Without globbing: * is part of a name.
+  IFS=$', \t' read -r -a list <<<"${names}" || true
+  for name in "${list[@]}"; do
+    # Package names, and * for any characters.
+    if [[ ! "${name}" =~ ^[A-Za-z0-9*][A-Za-z0-9+._*-]*$ ]]; then
+      echo "::error::${current}: ${name} is not a package name"
+      exit 1
+    fi
+    allowed_names["${current}"]+="${allowed_names["${current}"]:+ }${name}"
+  done
+done
+for repo in "${!allowed_names[@]}"; do
+  if [[ -z "${allowed_names["${repo}"]}" ]]; then
+    echo "::error::${repo}: no package names after the colon"
+    exit 1
+  fi
+done
 merge_name="${NAME:-}"
 repository="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 owner="${repository%%/*}"
@@ -115,6 +166,7 @@ fi
 # The asset names of the formats, as a jq regular expression.
 asset_pattern="\\.($(IFS='|' && echo "${extensions[*]}"))\$"
 skip_unsigned_rpms="${SKIP_UNSIGNED_RPMS:-true}"
+verify_packages="${VERIFY_PACKAGES:-false}"
 rpm_priority="${RPM_PRIORITY:-}"
 public_key="$(realpath "${PUBLIC_KEY:?PUBLIC_KEY is required}")"
 api_url="${GITHUB_API_URL:-https://api.github.com}"
@@ -123,6 +175,24 @@ server="${server%/}"
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
+
+# The keys that may sign the packages, as the keyring gpgv takes, and their hash for the
+# cache keys: a new key file checks every package again.
+keys_hash=""
+if [[ "${verify_packages}" == true ]]; then
+  if [[ -z "${PACKAGE_KEYS:-}" ]]; then
+    echo "::error::verify-package-signatures needs public-key-file, the keys that sign the packages"
+    exit 1
+  fi
+  mkdir -m 700 "${work}/keys"
+  gpg --homedir "${work}/keys" --batch --quiet --import "${PACKAGE_KEYS}"
+  gpg --homedir "${work}/keys" --batch --export >"${work}/packages.gpg"
+  if [[ ! -s "${work}/packages.gpg" ]]; then
+    echo "::error::public-key-file ${PACKAGE_KEYS} holds no key"
+    exit 1
+  fi
+  keys_hash="$(sha256sum "${PACKAGE_KEYS}" | cut -d' ' -f1)"
+fi
 
 curl_args=(--fail --silent --show-error --location --retry 5 --retry-all-errors)
 api_args=(-H "Accept: application/vnd.github+json")
@@ -179,6 +249,66 @@ cache_key() {
   local tag="$1" ext="$2" assets="$3" extra="$4"
   echo "format=${format} ${extra}"
   awk -v tag="${tag}" -v ext="${ext}" '$1 == tag && $2 ~ ("\\." ext "$") { print $2, $4 }' <<<"${assets}"
+}
+
+# The settings that decide which packages of <repo> a release's cache holds, for its
+# cache key: the allowed names, and the package keys. Empty without either, so the caches
+# from before these settings stay valid.
+vet_key() {
+  local repo="$1"
+  if [[ -n "${allowed_names["${repo}"]+set}" ]]; then
+    printf ' names=%s' "${allowed_names["${repo}"]// /,}"
+  fi
+  if [[ "${verify_packages}" == true ]]; then
+    printf ' verify=%s' "${keys_hash}"
+  fi
+}
+
+# Leaves out the packages in <dir> that <repo> must not contribute: a name outside its
+# allowed names, or, with VERIFY_PACKAGES, a signature that no key of PACKAGE_KEYS made.
+#   vet <repo> <tag> <dir>
+vet() {
+  local repo="$1" tag="$2" dir="$3" file name names reason status pattern ok
+  local keyring=() allowed=()
+  [[ "${verify_packages}" == true ]] && keyring=("${work}/packages.gpg")
+  [[ -n "${allowed_names["${repo}"]+set}" || "${#keyring[@]}" -gt 0 ]] || return 0
+  read -r -a allowed <<<"${allowed_names["${repo}"]-}" || true
+  for file in "${dir}"/*; do
+    status=0
+    reason="$(python3 -I "${script_dir}/verify-package.py" "${file}" "${keyring[@]}" 2>&1 >"${work}/name")" ||
+      status=$?
+    name="$(head -n 1 "${work}/name")"
+    if [[ "${status}" -gt 1 ]]; then
+      echo "::error::${repo#*/} ${tag}: can't check ${file##*/}: ${reason}"
+      exit 1
+    fi
+    if [[ -n "${name}" && -n "${allowed_names["${repo}"]+set}" ]]; then
+      ok=false
+      for pattern in "${allowed[@]}"; do
+        # The pattern unquoted: * matches any characters.
+        # shellcheck disable=SC2053
+        if [[ "${name}" == ${pattern} ]]; then
+          ok=true
+          break
+        fi
+      done
+      if [[ "${ok}" != true ]]; then
+        names="${allowed[*]}"
+        echo "::warning::${repo#*/} ${tag}: ${file##*/} is the package ${name}, which is not one of the names ${repo} may contribute (${names// /, }), leaving it out"
+        rm -f "${file}"
+        continue
+      fi
+    fi
+    if [[ "${status}" -ne 0 ]]; then
+      reason="${reason//$'\n'/ }"
+      if [[ "${#keyring[@]}" -gt 0 ]]; then
+        echo "::warning::${repo#*/} ${tag}: ${file##*/}: ${reason}, leaving it out (verify-package-signatures)"
+      else
+        echo "::warning::${repo#*/} ${tag}: ${file##*/}: ${reason}, leaving it out"
+      fi
+      rm -f "${file}"
+    fi
+  done
 }
 
 # Whether the cache with the key file <file> holds <key>. Warns when it was built from
@@ -307,13 +437,15 @@ apt_index() {
     mkdir -p "${cache}"
     for tag in ${tags}; do
       cached="${cache}/${tag}.Packages"
-      key="$(cache_key "${tag}" deb "${assets}" "base=${base}")"
-      if [[ -s "${cached}" ]] && cache_valid "${cache}/${tag}.key" "${key}" "${repo#*/}" "${tag}" deb; then
+      key="$(cache_key "${tag}" deb "${assets}" "base=${base}$(vet_key "${repo}")")"
+      # Empty when every package was left out.
+      if [[ -f "${cached}" ]] && cache_valid "${cache}/${tag}.key" "${key}" "${repo#*/}" "${tag}" deb; then
         continue
       fi
       rm -f "${cache}/${tag}.key"
       echo "${repo#*/} ${tag}: indexing the .deb assets"
       download "${tag}" deb "${work}/deb/${tag}" "${assets}"
+      vet "${repo}" "${tag}" "${work}/deb/${tag}"
       # Run in the parent directory, the stanzas get Filename: <tag>/<file>.deb.
       (cd "${work}/deb" && apt-ftparchive packages "${tag}") |
         sed "s#^Filename: #Filename: $(release_path "${repo}" "${base}")#" \
@@ -396,14 +528,16 @@ rpm_repo() {
     for tag in ${tags}; do
       meta="${cache}/${tag}"
       # The layout: xml:base and the relative location of each package.
-      key="$(cache_key "${tag}" rpm "${assets}" "layout=${rpm_layout} base=${base} unsigned=${skip_unsigned_rpms}")"
+      key="$(cache_key "${tag}" rpm "${assets}" "layout=${rpm_layout} base=${base} unsigned=${skip_unsigned_rpms}$(vet_key "${repo}")")"
       if [[ -s "${meta}/repodata/repomd.xml" ]] && cache_valid "${meta}/.key" "${key}" "${repo#*/}" "${tag}" rpm; then
         continue
       fi
       rm -rf "${meta}"
       echo "${repo#*/} ${tag}: indexing the .rpm assets"
       download "${tag}" rpm "${work}/rpm/${tag}" "${assets}"
-      if [[ "${skip_unsigned_rpms}" == true ]]; then
+      vet "${repo}" "${tag}" "${work}/rpm/${tag}"
+      # verify-package-signatures already left out the unsigned ones.
+      if [[ "${skip_unsigned_rpms}" == true && "${verify_packages}" != true ]]; then
         for rpm in "${work}/rpm/${tag}"/*.rpm; do
           status=0
           python3 -I "${script_dir}/rpm-signed.py" "${rpm}" || status=$?
@@ -496,7 +630,7 @@ apk_repo() {
   if [[ -z "${merge_name}" ]]; then
     rm -f "${dir}"/*.list
     awk '$2 ~ /\.apk$/' <<<"${assets_of["${sources[0]}"]}" >"${work}/apk-assets.txt"
-    PAGES_URL="${pages_url}" GITHUB_SERVER_URL="${server}" \
+    PAGES_URL="${pages_url}" GITHUB_SERVER_URL="${server}" ALLOWED_NAMES="${allowed_names["${sources[0]}"]-}" \
       "${script_dir}/apk-index.sh" "${site}" "${id}" "${sources[0]}" "${work}/apk-assets.txt"
     return
   fi
@@ -507,7 +641,7 @@ apk_repo() {
   done
   for repo in "${repos[@]}"; do
     awk '$2 ~ /\.apk$/' <<<"${assets_of["${repo}"]}" >"${work}/apk-assets.txt"
-    PAGES_URL="${pages_url}" GITHUB_SERVER_URL="${server}" \
+    PAGES_URL="${pages_url}" GITHUB_SERVER_URL="${server}" ALLOWED_NAMES="${allowed_names["${repo}"]-}" \
       "${script_dir}/apk-index.sh" "${site}" "${id}/${repo#*/}" "${repo}" "${work}/apk-assets.txt"
   done
   local lists=("${dir}"/*.list)
@@ -521,12 +655,6 @@ apk_repo() {
 
 rpm_layout=2
 
-for repo in "${repositories[@]}"; do
-  if [[ ! "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-    echo "::error::${repo} is not an owner/repo entry"
-    exit 1
-  fi
-done
 # Repository names become directory names and tags; two owners with the same repository
 # name would share them.
 names="$(for repo in "${repositories[@]}"; do echo "${repo#*/}"; done)"
@@ -553,6 +681,13 @@ settings="# format=${format} apt=mirror pages=${pages_url}"
 settings+=" formats=${formats[*]} tags=${tag_pattern} min=${min_version} exclude=${exclude_assets}"
 settings+=" unsigned=${skip_unsigned_rpms} priority=${rpm_priority}"
 settings+=" key=$(sha256sum "${public_key}" | cut -d' ' -f1) rpm-layout=${rpm_layout}"
+# Only when set, so the state of earlier runs stays valid.
+if [[ "${verify_packages}" == true ]]; then
+  settings+=" verify=${keys_hash}"
+fi
+if [[ "${#allowed_names[@]}" -gt 0 ]]; then
+  settings+=" names=$(for repo in "${!allowed_names[@]}"; do echo "${repo}:${allowed_names["${repo}"]// /,}"; done | sort | xargs)"
+fi
 if [[ -n "${APK_KEY:-}" ]]; then
   settings+=" apk-key=$(sha256sum "${APK_KEY}" | cut -d' ' -f1) apk-key-name=${APK_KEY_NAME:-}"
 fi
