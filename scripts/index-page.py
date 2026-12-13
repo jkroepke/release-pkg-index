@@ -15,7 +15,9 @@ import subprocess
 import sys
 
 site = sys.argv[1]
-repositories = os.environ["REPOSITORIES"].split()
+# owner/repo entries; an entry with a colon is followed by package names, which have no
+# slash, see scripts/build.sh.
+repositories = [e.split(":", 1)[0] for e in os.environ["REPOSITORIES"].split() if "/" in e]
 # The repositories on the site and the GitHub repositories of each: one per entry, or
 # NAME for all of them.
 merge_name = os.environ.get("NAME", "")

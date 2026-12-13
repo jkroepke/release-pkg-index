@@ -25,6 +25,7 @@ own.
 - [Usage](#usage)
   - [Workflow](#workflow)
   - [Several repositories](#several-repositories)
+  - [Package checks](#package-checks)
   - [apk repositories](#apk-repositories)
   - [Next to other content on GitHub Pages](#next-to-other-content-on-github-pages)
 - [Install from the repositories](#install-from-the-repositories)
@@ -59,6 +60,8 @@ own.
   instructions
 - Several repositories, also of other owners, on one site, each on its own or all in
   one repository
+- Optional checks before a package enters a signed index: its signature against your
+  keys, and its name against the names its repository may contribute
 
 ## Prerequisites
 
@@ -217,6 +220,51 @@ repository, and its `.list` file a line for each. Changing `name` later moves th
 repositories on the site: the `.sources`, `.repo` and `.list` files users installed
 before stop working.
 
+### Package checks
+
+The action signs the indices, and apt trusts a signed index alone: it never checks the
+signature inside a `.deb`. Without the checks below, whoever can upload a release asset
+to any of the `repositories` gets their package into your signed index, although they
+never held your key: a collaborator, or any workflow of that repository that runs with
+`contents: write`. dnf checks the RPM signatures against `gpg.asc`, but
+`skip-unsigned-rpms` only asks whether an RPM is signed at all, not by whom.
+
+If your packages are signed, as nfpm and GoReleaser do with a `_gpgorigin` member in
+the `.deb` and a header signature in the `.rpm`, turn on `verify-package-signatures`. It
+checks every `.deb` and `.rpm` against the keys in `public-key-file`, and leaves out, with
+a warning, every package that no key of that file signed: unsigned ones, ones signed
+with another key, and ones changed after signing. It also does what `skip-unsigned-rpms`
+does. It is off by default, since `.deb` files are often unsigned; it doesn't cover
+`.apk` files.
+
+A release can also carry a package of any name: one that another of your repositories
+provides, or a distribution package such as `openssl` with a high epoch. With
+`rpm-priority`, your repository even wins over the distribution for every name it holds.
+So restrict each repository to its own packages: a colon after an entry of
+`repositories`, then the names, separated by commas or spaces; `*` matches any
+characters. A package with another name is left out with a warning, in every format. An
+entry without a colon contributes any package, as before.
+
+```yaml
+        with:
+          repositories: |
+            podman-container-tools-community/skopeo: skopeo
+            podman-container-tools-community/buildah: buildah
+            podman-container-tools-community/podman: podman
+            podman-container-tools-community/netavark: netavark
+            podman-container-tools-community/aardvark-dns: aardvark-dns
+            podman-container-tools-community/containers-common: containers-common
+          name: podman-tools
+          rpm-priority: "10"
+          verify-package-signatures: true
+          public-key-file: packaging/gpg.asc
+```
+
+Both checks run in the build, so pull requests, with their throwaway key, run them too.
+The cached metadata of a release on the Pages branch records the allowed names and the
+key file it was checked with: turning a check on or off, or changing the names or the
+key file, downloads and checks its packages again.
+
 ### apk repositories
 
 `.apk` assets need the RSA key when publishing. Leave `apk` out of `formats` if the
@@ -291,7 +339,7 @@ The following inputs can be used as `step.with` keys. A `Bool` input takes `true
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
-| `repositories` | List | (required) | `owner/repo` entries, separated by whitespace or newlines. The repository names must be unique. |
+| `repositories` | List | (required) | `owner/repo` entries, separated by whitespace or newlines. The repository names must be unique. `owner/repo: name, name` restricts a repository to these package names, see [Package checks](#package-checks). |
 | `name` | String | | One repository of this name for the packages of all `repositories`. Empty: one repository per entry, named after it. See [Several repositories](#several-repositories). |
 | `publish` | Bool | `false` | `true` publishes. `false` builds and tests with a throwaway key. |
 | `force` | Bool | `false` | `true` rebuilds every index and drops the per-release caches, so every package is downloaded again. Runs that do not publish always rebuild, from the caches. |
@@ -304,6 +352,7 @@ The following inputs can be used as `step.with` keys. A `Bool` input takes `true
 | `min-version` | String | | Oldest tag to index, for example `v1.6.0`, compared with `sort -V`. |
 | `exclude-assets` | String | | jq regular expression; assets whose name matches stay out, for example `_amd64v[0-9]+\.` |
 | `skip-unsigned-rpms` | Bool | `true` | Leaves unsigned RPMs out; the `.repo` files set `gpgcheck=1`. |
+| `verify-package-signatures` | Bool | `false` | `true` leaves out every `.deb` and `.rpm` that no key of `public-key-file` signed, which it needs. Includes `skip-unsigned-rpms`. See [Package checks](#package-checks). |
 | `rpm-priority` | String | | `priority=` of the `.repo` files, for example `10` to win over the distribution's packages. |
 | `pages-branch` | String | `gh-pages` | The branch GitHub Pages serves. |
 | `pages-url` | String | `https://<owner>.github.io/<name>` | URL of the Pages site, for a custom domain. For the repository `<owner>.github.io` the default is `https://<owner>.github.io`. `site-path` is added to the default. |
@@ -328,7 +377,7 @@ The following inputs can be used as `step.with` keys. A `Bool` input takes `true
 | `site` | String | The path of the built site |
 
 The action runs on Ubuntu runners. It installs `apt-utils`, `createrepo-c`, `rpm`, `jq`,
-`xz-utils`, `zstd`, `gnupg`, `openssl`, `python3`, `curl` and `git` if they are missing.
+`xz-utils`, `zstd`, `gnupg`, `gpgv`, `openssl`, `python3`, `curl` and `git` if they are missing.
 apk indices and the smoke test need Docker.
 
 ## How it works
@@ -341,7 +390,8 @@ apk indices and the smoke test need Docker.
 3. Lists the releases of every repository and skips a repository whose assets and
    settings did not change. For the others it downloads only the packages of releases it
    has no metadata for yet, or whose assets changed (a new asset ID, an asset added
-   later, a changed filter; with a warning), and builds and signs the indices.
+   later, a changed filter; with a warning), leaves out the packages that fail the
+   [package checks](#package-checks), and builds and signs the indices.
    Repositories that left `repositories` leave the site.
 4. Removes the keys: nothing after the build signs.
 5. Smoke test: installs the newest version a container can install and then the oldest
@@ -427,6 +477,9 @@ Everything is under `site-path` (the root of the branch by default). For each re
 
 ## Security
 
+- The action signs an index entry for every package of the releases unless
+  `verify-package-signatures` and allowed names restrict them, see
+  [Package checks](#package-checks).
 - The packages are not copied, but their hashes are in the signed indices, so a release
   asset replaced later fails to install until the next run picks it up again (with a
   warning).

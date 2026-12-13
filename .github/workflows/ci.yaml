@@ -81,6 +81,9 @@ jobs:
           exclude-assets: _amd64v[0-9]+\.
           create-index-page: true
           public-key-file: test/openvpn-auth-oauth2.asc
+          # The packages are signed with the key of test/openvpn-auth-oauth2.asc, so all of
+          # them stay; test/test_vet.py leaves out unsigned and foreign ones.
+          verify-package-signatures: true
           # openSUSE: zypper ignores xml:base and falls back to the second baseurl.
           # Amazon Linux 2027: dnf5 with rpm 6.
           smoke-test-rpm-images: >-
@@ -120,6 +123,8 @@ jobs:
           grep -qx 'Acquire-By-Hash: yes' "${SITE}/apt/openvpn-auth-oauth2/Release"
           test -f "${SITE}/.nojekyll"
           grep -q 'zypper addrepo' "${SITE}/index.html"
+          grep -qx 'Package: openvpn-auth-oauth2' "${SITE}/apt/openvpn-auth-oauth2/Packages"
+          test -n "$(python3 -I scripts/rpm-packages.py "${SITE}/rpm/openvpn-auth-oauth2/repodata")"
 
   # apk v3 against the .apk assets of GoReleaser's own releases. Only x86_64 and aarch64
   # are indexed, to keep the downloads small.
@@ -161,7 +166,8 @@ jobs:
 
   # With name: openvpn-auth-oauth2 and goreleaser in one repository, installed from it
   # in every format. goreleaser has another owner, so the packages are relative to the
-  # GitHub server, and only its x86_64 .apk is indexed.
+  # GitHub server, and only its x86_64 .apk is indexed. Each repository may contribute
+  # only its own package.
   merged:
     name: action (name)
     runs-on: ubuntu-26.04
@@ -175,7 +181,9 @@ jobs:
       - id: action
         uses: ./
         with:
-          repositories: jkroepke/openvpn-auth-oauth2 goreleaser/goreleaser
+          repositories: |
+            jkroepke/openvpn-auth-oauth2: openvpn-auth-oauth2
+            goreleaser/goreleaser: goreleaser
           name: tools
           tag-pattern: ^v(1\.28\.0|2\.3\.4|2\.18\.3)$
           # Of goreleaser only the x86_64 .apk, of openvpn-auth-oauth2 no .apk.
@@ -202,6 +210,7 @@ jobs:
           grep -qF '/apk/tools/goreleaser/${APK_ARCH}/Packages.adb' "${SITE}/apk/tools.list"
           test -s "${SITE}/apk/tools/goreleaser/x86_64/Packages.adb"
           grep -q '/apt/tools.sources' "${SITE}/index.html"
+          grep -qF 'github.com/goreleaser/goreleaser">' "${SITE}/index.html"
 
   # Publishes to a branch of its own, with throwaway keys, through commits that GitHub
   # signs: a first run whose change is split into several commits, then a second one on
@@ -400,10 +409,11 @@ jobs:
           fi
           test "$(cat "${RUNNER_TEMP}/target")" = untouched
 
-  # The unit tests of publish.py, and the path every run after the first one takes, which
-  # the jobs above, starting from an empty site, never do: scripts/build.sh again and again
-  # on one site, with cache hits, the reuse of the apk index, unchanged repositories, the
-  # pruning to three builds and the removal of a release, a repository and a format.
+  # The unit tests of publish.py and of the package checks, and the path every run after
+  # the first one takes, which the jobs above, starting from an empty site, never do:
+  # scripts/build.sh again and again on one site, with cache hits, the reuse of the apk
+  # index, unchanged repositories, the pruning to three builds and the removal of a
+  # release, a repository and a format.
   tests:
     name: scripts (tests)
     runs-on: ubuntu-26.04
