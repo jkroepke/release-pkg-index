@@ -27,6 +27,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 VERIFY = ROOT / "scripts" / "verify-package.py"
 BUILD = ROOT / "scripts" / "build.sh"
+INDEX_PAGE = ROOT / "scripts" / "index-page.py"
 RPM_PACKAGES = ROOT / "scripts" / "rpm-packages.py"
 HAVE_DEB = all(shutil.which(t) for t in ("dpkg-deb", "apt-ftparchive"))
 HAVE_RPM = all(shutil.which(t) for t in ("rpmbuild", "rpmsign"))
@@ -202,6 +203,31 @@ class VerifyPackageTest(unittest.TestCase):
         self.check(self.tamper(signed), 1, "not signed by a key of the key file")
 
     @unittest.skipUnless(HAVE_DEB, "dpkg-deb or apt-ftparchive is missing")
+    def test_revoked_key(self):
+        # Keys of its own: the other tests sign with the shared ones.
+        work = self.work / "revoked"
+        work.mkdir()
+        keys = Keys(work)
+        path = make_deb(work, keys, "revoked", "1.0", "good")
+        fingerprint = keys.fingerprints["good"]
+
+        def export():
+            keyring = work / "export.gpg"
+            keyring.write_bytes(subprocess.run(
+                ["gpg", "--batch", "--export", fingerprint], check=True, capture_output=True,
+                env=keys.env).stdout)
+            return keyring
+
+        self.assertEqual(verify(path, export()).returncode, 0)
+        # gpg puts a colon before the certificate, against an accidental import.
+        revocation = keys.home / "openpgp-revocs.d" / f"{fingerprint}.rev"
+        run("gpg", "--batch", "--import", env=keys.env,
+            input=revocation.read_text().replace(":-----BEGIN", "-----BEGIN"))
+        result = verify(path, export())
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not signed by a key of the key file", result.stderr)
+
+    @unittest.skipUnless(HAVE_DEB, "dpkg-deb or apt-ftparchive is missing")
     def test_deb_appended_control(self):
         """apt reads a control.tar behind the signature, which stays valid."""
         path = make_deb(self.out, self.keys, "appended", "1.0", "good")
@@ -249,6 +275,40 @@ class VerifyPackageTest(unittest.TestCase):
         junk = self.out / "junk.rpm"
         junk.write_bytes(b"\xed\xab\xee\xdb" + bytes(200))
         self.check(junk, 1, "broken RPM header")
+
+
+class IndexPageTest(unittest.TestCase):
+    def page(self, files, **env):
+        """The page of a site with these files."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, content in files.items():
+                path = pathlib.Path(tmp) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            run(sys.executable, "-I", str(INDEX_PAGE), tmp,
+                env={**os.environ, "REPOSITORIES": "example/tool",
+                     "GITHUB_REPOSITORY": "example/packages", "APK_KEY_NAME": "example.rsa.pub",
+                     **env})
+            return (pathlib.Path(tmp) / "index.html").read_text()
+
+    def test_packages(self):
+        """Only packages of the indices, and in a command only one that its format has."""
+        for base, env in (("tool", {}), ("tools/tool", {"NAME": "tools"})):
+            repo = base.split("/")[0]
+            with self.subTest(base):
+                page = self.page({
+                    f"apt/{repo}.sources": "",
+                    f"apt/{repo}/releases/v1.Packages": "Package: tool-deb\n",
+                    f"apk/{repo}.list": "",
+                    f"apk/{base}/packages.txt":
+                        "1 tool 1.0.0 x86_64\n2 left-out 1.0.0 x86_64\n3 also 1.0.0 aarch64\n",
+                    f"apk/{base}/x86_64/packages.txt": "1\n",
+                    f"apk/{base}/aarch64/packages.txt": "3\n",
+                }, **env)
+                self.assertNotIn("left-out", page)
+                self.assertIn("sudo apt install tool-deb<", page)
+                self.assertIn("apk add also<", page)
+                self.assertIn("<code>also</code>, <code>tool</code>, <code>tool-deb</code>", page)
 
 
 class ApkPlanTest(unittest.TestCase):

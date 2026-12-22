@@ -52,7 +52,9 @@ limit = int(os.environ.get("RELEASE_PKG_INDEX_COMMIT_BYTES") or 10_000_000)
 message = f"Update package indices from {repository}@{os.environ.get('GITHUB_SHA', 'local')}"
 
 # Files whose path changes with their contents: written once, never changed.
-IMMUTABLE = re.compile(r"(^|/)(by-hash|snapshots|releases)/|(^|/)repodata/[0-9a-f]{64}-")
+# releases/ and, with name, sources/ are the per-release caches, which no client reads.
+IMMUTABLE = re.compile(r"(^|/)(apt|rpm)/[^/]+/(by-hash|snapshots|releases|sources)/"
+                       r"|(^|/)repodata/[0-9a-f]{64}-")
 
 
 def git(*args):

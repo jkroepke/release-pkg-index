@@ -42,22 +42,29 @@ e = html.escape
 
 
 def packages(repo_id):
-    """The package names of a repository, from the index caches on the site."""
-    names = set()
+    """The package names in the APT, RPM and apk index of a repository, sorted."""
+    names = {"apt": set(), "rpm": set(), "apk": set()}
     for path in (glob.glob(f"{site}/apt/{repo_id}/releases/*.Packages")
                  + glob.glob(f"{site}/apt/{repo_id}/sources/*/*.Packages")):
         with open(path) as f:
-            names.update(re.findall(r"^Package: (\S+)$", f.read(), re.MULTILINE))
+            names["apt"].update(re.findall(r"^Package: (\S+)$", f.read(), re.MULTILINE))
     repodata = f"{site}/rpm/{repo_id}/repodata"
     if os.path.exists(f"{repodata}/repomd.xml"):
         out = subprocess.run([sys.executable, "-I", f"{script_dir}/rpm-packages.py", repodata],
                              capture_output=True, text=True, check=True).stdout
-        names.update(line.split()[0] for line in out.splitlines() if line.strip())
-    for path in (glob.glob(f"{site}/apk/{repo_id}/packages.txt")
-                 + glob.glob(f"{site}/apk/{repo_id}/*/packages.txt")):
-        with open(path) as f:
-            names.update(line.split()[1] for line in f if line.strip())
-    return sorted(names) or [repo_id]
+        names["rpm"].update(line.split()[0] for line in out.splitlines() if line.strip())
+    # packages.txt has every asset, also the ones left out of the index; the one of each
+    # architecture has the asset IDs in its index.
+    for directory in (f"{site}/apk/{repo_id}", *glob.glob(f"{site}/apk/{repo_id}/*/")):
+        ids = set()
+        for path in glob.glob(f"{directory}/*/packages.txt"):
+            with open(path) as f:
+                ids.update(line.strip() for line in f)
+        if ids and os.path.exists(f"{directory}/packages.txt"):
+            with open(f"{directory}/packages.txt") as f:
+                rows = [line.split() for line in f if line.strip()]
+            names["apk"].update(row[1] for row in rows if row[0] in ids)
+    return {kind: sorted(found) for kind, found in names.items()}
 
 
 def block(title, note, commands):
@@ -68,8 +75,10 @@ def block(title, note, commands):
 sections = []
 formats = set()
 for repo_id, repos in groups:
-    pkgs = packages(repo_id)
-    pkg = pkgs[0]
+    by_format = packages(repo_id)
+    pkgs = sorted(set().union(*by_format.values()))
+    # The install commands name a package that the format has.
+    pkg = {kind: found[0] if found else repo_id for kind, found in by_format.items()}
     parts = []
     if os.path.exists(f"{site}/apt/{repo_id}.sources"):
         formats.add("apt")
@@ -78,25 +87,25 @@ for repo_id, repos in groups:
             f"curl -fsSL {pages}/apt/{repo_id}.sources |\n"
             f"  sudo tee /etc/apt/sources.list.d/{repo_id}.sources\n"
             f"sudo apt update\n"
-            f"sudo apt install {pkg}"))
+            f"sudo apt install {pkg['apt']}"))
     if os.path.exists(f"{site}/rpm/{repo_id}.repo"):
         formats.add("rpm")
         parts.append(block(
             "Fedora, RHEL and compatible", None,
             f"sudo curl -fsSL -o /etc/yum.repos.d/{repo_id}.repo \\\n"
             f"  {pages}/rpm/{repo_id}.repo\n"
-            f"sudo dnf install {pkg}"))
+            f"sudo dnf install {pkg['rpm']}"))
         parts.append(block(
             "openSUSE", None,
             f"sudo zypper addrepo \\\n  {pages}/rpm/{repo_id}.repo\n"
-            f"sudo zypper install {pkg}"))
+            f"sudo zypper install {pkg['rpm']}"))
     if os.path.exists(f"{site}/apk/{repo_id}.list") and apk_key:
         formats.add("apk")
         parts.append(block(
             "Alpine", "Alpine 3.23 and newer, as root.",
             f"wget -O /etc/apk/keys/{apk_key} \\\n  {pages}/apk/{apk_key}\n"
             f"wget -O /etc/apk/repositories.d/{repo_id}.list \\\n  {pages}/apk/{repo_id}.list\n"
-            f"apk add {pkg}"))
+            f"apk add {pkg['apk']}"))
     if not parts:
         continue
     also = ""
