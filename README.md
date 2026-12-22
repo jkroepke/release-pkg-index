@@ -260,6 +260,13 @@ entry without a colon contributes any package, as before.
           public-key-file: packaging/gpg.asc
 ```
 
+The name is the one that both dpkg and the APT index read from a `.deb`; a package that gives
+them different names is left out, and so is one with extra archive members that its
+signature doesn't cover. If the checks leave out every package of a repository in one
+format, for example since its `.deb` files are unsigned or a name has a typo, the run fails
+and the published site stays as it is: correct the settings, or leave the format out of
+`formats`.
+
 Both checks run in the build, so pull requests, with their throwaway key, run them too.
 The cached metadata of a release on the Pages branch records the allowed names and the
 key file it was checked with: turning a check on or off, or changing the names or the

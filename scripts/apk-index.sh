@@ -9,6 +9,7 @@
 #   apk/<id>/<arch>/packages.txt   the packages in the index (cache)
 #   apk/<id>/<arch>/pkgname-spec   the download URL template of the index (cache)
 #   apk/<id>/packages.txt          name, version and arch of every asset (cache)
+#   apk/<id>/packages.format       how packages.txt was read
 #   apk/<id>.list                  the line for /etc/apk/repositories.d/
 #
 # An apk v3 index has one pkgname-spec: a URL template with ${name} and ${version} that
@@ -56,7 +57,14 @@ mkdir -p "${dir}" "${work}/dl" "${work}/ndx"
 if [[ "${REFRESH:-false}" == true ]]; then
   : >"${dir}/packages.txt"
 fi
-touch "${dir}/packages.txt"
+# Names that a run before this format read could be ones that a package's description
+# made up: with ALLOWED_NAMES they are read again.
+packages_format=2
+if [[ ! -s "${dir}/packages.txt" ]] ||
+  [[ -n "${ALLOWED_NAMES:-}" && "$(cat "${dir}/packages.format" 2>/dev/null)" != "${packages_format}" ]]; then
+  : >"${dir}/packages.txt"
+  echo "${packages_format}" >"${dir}/packages.format"
+fi
 
 # Metadata of new assets. packages.txt has "<asset id> <name> <version> <arch>" lines.
 : >"${work}/packages.txt"
@@ -78,10 +86,17 @@ if [[ -s "${work}/new.txt" ]]; then
   docker run --rm --network none -v "${work}:/work" -w /work "${image}" sh -euc '
     while read -r asset_id file; do
       apk mkndx --quiet --allow-untrusted -o /tmp/one.adb "${file}"
+      # Only at the indentation of the package fields: the lines of a description, which
+      # can look like a field, are indented deeper. One word per value for the file.
       apk adbdump /tmp/one.adb | awk -v id="${asset_id}" "
-        \$1 == \"-\" && \$2 == \"name:\" { name = \$3 }
-        \$1 == \"version:\" { version = \$2 }
-        \$1 == \"arch:\" { print id, name, version, \$2 }"
+        function value(start) {
+          start = substr(\$0, start)
+          gsub(/[^A-Za-z0-9+._~:-]/, \"?\", start)
+          return start
+        }
+        /^  - name: / { name = value(11) }
+        /^    version: / { version = value(14) }
+        /^    arch: / { print id, name, version, value(11) }"
     done <new.txt' >>"${work}/packages.txt"
 fi
 cp "${work}/packages.txt" "${dir}/packages.txt"

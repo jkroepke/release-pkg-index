@@ -42,6 +42,7 @@ def spec_of(tag, file, name, version):
 
 
 by_arch = collections.defaultdict(list)
+refused = kept = 0
 with open(packages_file) as f:
     for line in f:
         asset_id, name, version, arch = line.split()
@@ -51,7 +52,9 @@ with open(packages_file) as f:
         if allowed and not any(fnmatch.fnmatchcase(name, p) for p in allowed):
             print(f"::warning::{file} ({tag}): the package {name} is not one of the names "
                   f"{repo} may contribute ({', '.join(allowed)}), leaving it out", file=sys.stderr)
+            refused += 1
             continue
+        kept += 1
         if arch == "noarch":
             print(f"::warning::{file} ({tag}): noarch packages are not indexed", file=sys.stderr)
             continue
@@ -66,6 +69,11 @@ with open(packages_file) as f:
                   f"name {name} and version {version}, left out", file=sys.stderr)
             continue
         by_arch[arch].append((spec, asset_id, f"{base}{tag}/{file}", size))
+
+# As none_left in build.sh.
+if refused and not kept:
+    sys.exit(f"::error::{repo}: the package checks left out every .apk package, see the warnings "
+             "above; correct the package names, or leave the format out of formats")
 
 for arch in sorted(by_arch):
     pkgs = by_arch[arch]

@@ -253,9 +253,16 @@ cache_key() {
 
 # The settings that decide which packages of <repo> a release's cache holds, for its
 # cache key: the allowed names, and the package keys. Empty without either, so the caches
-# from before these settings stay valid.
+# from before these settings stay valid. Raising vet_version checks the packages again on
+# the next run, for a check that got stricter.
+vet_version=2
+vetted() {
+  [[ "${verify_packages}" == true || -n "${allowed_names["$1"]+set}" ]]
+}
 vet_key() {
   local repo="$1"
+  vetted "${repo}" || return 0
+  printf ' vet=%s' "${vet_version}"
   if [[ -n "${allowed_names["${repo}"]+set}" ]]; then
     printf ' names=%s' "${allowed_names["${repo}"]// /,}"
   fi
@@ -271,7 +278,7 @@ vet() {
   local repo="$1" tag="$2" dir="$3" file name names reason status pattern ok
   local keyring=() allowed=()
   [[ "${verify_packages}" == true ]] && keyring=("${work}/packages.gpg")
-  [[ -n "${allowed_names["${repo}"]+set}" || "${#keyring[@]}" -gt 0 ]] || return 0
+  vetted "${repo}" || return 0
   read -r -a allowed <<<"${allowed_names["${repo}"]-}" || true
   for file in "${dir}"/*; do
     status=0
@@ -309,6 +316,15 @@ vet() {
       rm -f "${file}"
     fi
   done
+}
+
+# Stops when the checks left out every package of <repo> in a format: an unsigned format or
+# a typo in a name would otherwise publish an index without them, and take them away from
+# everyone who installed the repository.
+none_left() {
+  local repo="$1" ext="$2"
+  echo "::error::${repo}: the package checks left out every .${ext} package, see the warnings above; correct the package names or public-key-file, sign the packages, or leave the format out of formats"
+  exit 1
 }
 
 # Whether the cache with the key file <file> holds <key>. Warns when it was built from
@@ -459,6 +475,9 @@ apt_index() {
       tag="$(basename "${cached}" .Packages)"
       grep -qxF "${tag}" <<<"${tags}" || rm -f "${cached}" "${cache}/${tag}.key"
     done
+    if vetted "${repo}" && ! grep -q '^Package:' "${cache}"/*.Packages; then
+      none_left "${repo}" deb
+    fi
     # apt-ftparchive ends every stanza with an empty line.
     for tag in ${tags}; do
       cat "${cache}/${tag}.Packages"
@@ -510,7 +529,7 @@ EOF
 
 rpm_repo() {
   local id="$1" base="$2"
-  local repo tags assets cache tag meta key rpm status file dir="${site}/rpm/${id}"
+  local repo tags assets cache tag meta key rpm status file left dir="${site}/rpm/${id}"
   local repos=() merge=()
   mapfile -t repos < <(with_format rpm)
   mkdir -p "${dir}"
@@ -564,6 +583,16 @@ rpm_repo() {
       tag="$(basename "${meta}")"
       grep -qxF "${tag}" <<<"${tags}" || rm -rf "${meta}"
     done
+    if vetted "${repo}"; then
+      left=false
+      for tag in ${tags}; do
+        if [[ -n "$(python3 -I "${script_dir}/rpm-packages.py" "${cache}/${tag}/repodata")" ]]; then
+          left=true
+          break
+        fi
+      done
+      [[ "${left}" == true ]] || none_left "${repo}" rpm
+    fi
     for tag in ${tags}; do
       merge+=(--repo "file://${cache}/${tag}/")
     done
@@ -684,6 +713,9 @@ settings+=" key=$(sha256sum "${public_key}" | cut -d' ' -f1) rpm-layout=${rpm_la
 # Only when set, so the state of earlier runs stays valid.
 if [[ "${verify_packages}" == true ]]; then
   settings+=" verify=${keys_hash}"
+fi
+if [[ "${verify_packages}" == true || "${#allowed_names[@]}" -gt 0 ]]; then
+  settings+=" vet=${vet_version}"
 fi
 if [[ "${#allowed_names[@]}" -gt 0 ]]; then
   settings+=" names=$(for repo in "${!allowed_names[@]}"; do echo "${repo}:${allowed_names["${repo}"]// /,}"; done | sort | xargs)"
