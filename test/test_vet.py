@@ -10,12 +10,16 @@ or a foreign key, or not at all. The build tests need what the action installs
 
 import contextlib
 import http.server
+import io
 import json
 import os
 import pathlib
+import re
 import shutil
+import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -24,6 +28,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 VERIFY = ROOT / "scripts" / "verify-package.py"
 BUILD = ROOT / "scripts" / "build.sh"
 RPM_PACKAGES = ROOT / "scripts" / "rpm-packages.py"
+HAVE_DEB = all(shutil.which(t) for t in ("dpkg-deb", "apt-ftparchive"))
 HAVE_RPM = all(shutil.which(t) for t in ("rpmbuild", "rpmsign"))
 HAVE_BUILD = HAVE_RPM and all(shutil.which(t) for t in ("apt-ftparchive", "createrepo_c",
                                                         "mergerepo_c"))
@@ -98,6 +103,32 @@ def make_deb(out, keys, name, version, signer):
     return path
 
 
+def control_tar(*packages, fields=""):
+    """An uncompressed control.tar with one control file per (name, version)."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for name, version in packages:
+            control = (f"Package: {name}\nVersion: {version}\nArchitecture: all\n"
+                       f"Maintainer: test <test@example.invalid>\nDescription: {name}\n"
+                       f"{fields}").encode()
+            info = tarfile.TarInfo("./control")
+            info.size = len(control)
+            tar.addfile(info, io.BytesIO(control))
+    return out.getvalue()
+
+
+def with_control(path, control):
+    """Replaces control.tar of the .deb <path>, unsigned."""
+    data = path.read_bytes()
+    bodies = ar_bodies(path)
+    data_name = re.search(rb"data\.tar\S*", data).group().decode()
+    path.write_bytes(b"!<arch>\n")
+    for name, body in (("debian-binary", bodies[0]), ("control.tar", control),
+                       (data_name, bodies[2])):
+        ar_append(path, name, body)
+    return path
+
+
 def make_rpm(out, keys, name, version, signer):
     """A noarch .rpm of package <name>, signed by rpmsign or not."""
     top = out.parent / f"{name}-rpmbuild"
@@ -158,6 +189,7 @@ class VerifyPackageTest(unittest.TestCase):
         copy.write_bytes(data)
         return copy
 
+    @unittest.skipUnless(HAVE_DEB, "dpkg-deb or apt-ftparchive is missing")
     def test_deb(self):
         signed = make_deb(self.out, self.keys, "signed", "1.0", "good")
         result = self.check(signed, 0)
@@ -168,6 +200,37 @@ class VerifyPackageTest(unittest.TestCase):
         self.check(make_deb(self.out, self.keys, "foreign", "1.0", "foreign"), 1,
                    "not signed by a key of the key file")
         self.check(self.tamper(signed), 1, "not signed by a key of the key file")
+
+    @unittest.skipUnless(HAVE_DEB, "dpkg-deb or apt-ftparchive is missing")
+    def test_deb_appended_control(self):
+        """apt reads a control.tar behind the signature, which stays valid."""
+        path = make_deb(self.out, self.keys, "appended", "1.0", "good")
+        self.check(path, 0)
+        ar_append(path, "control.tar", control_tar(("openssl", "99:1")))
+        self.check(path, 1, "unexpected ar member 'control.tar'")
+
+    @unittest.skipUnless(HAVE_DEB, "dpkg-deb or apt-ftparchive is missing")
+    def test_deb_name(self):
+        """The name is the one that dpkg installs and the index lists."""
+        path = with_control(make_deb(self.out, self.keys, "twice", "1.0", None),
+                            control_tar(("twice", "1.0"), ("openssl", "99:1")))
+        self.assertEqual(verify(path).stdout, "openssl\n")
+        path = with_control(make_deb(self.out, self.keys, "field", "1.0", None),
+                            control_tar(("field", "1.0"), fields="Package: openssl\n"))
+        result = verify(path)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+
+    @unittest.skipUnless(HAVE_RPM, "rpmbuild and rpmsign are missing")
+    def test_rpm_duplicate_tag(self):
+        path = make_rpm(self.out, self.keys, "duplicate-rpm", "1.0", "good")
+        data = bytearray(path.read_bytes())
+        count, size = struct.unpack(">II", data[104:112])
+        start = 112 + 16 * count + size
+        start += -start % 8
+        # The second entry behind the region tag takes the tag of the first one.
+        data[start + 48:start + 52] = data[start + 32:start + 36]
+        path.write_bytes(data)
+        self.check(path, 1, "appears twice")
 
     @unittest.skipUnless(HAVE_RPM, "rpmbuild and rpmsign are missing")
     def test_rpm(self):
@@ -211,6 +274,83 @@ class ApkPlanTest(unittest.TestCase):
                                       if line.startswith("pkg ")}, kept)
                     self.assertEqual("openssl is not one of the names" in result.stderr,
                                      "2" not in kept)
+
+
+    def test_nothing_left(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = pathlib.Path(tmp) / "assets.txt"
+            assets.write_text("v1.0.0 tool_1.0.0_x86_64.apk https://example.invalid/a 1 10\n")
+            packages = pathlib.Path(tmp) / "packages.txt"
+            packages.write_text("1 tool 1.0.0 x86_64\n")
+            result = subprocess.run(
+                [sys.executable, "-I", str(ROOT / "scripts" / "apk-plan.py"), str(assets),
+                 str(packages), "https://example.invalid", "example/tool"],
+                env={**os.environ, "ALLOWED_NAMES": "tol"}, capture_output=True, text=True,
+                check=False)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("left out every .apk package", result.stderr)
+
+
+def have_docker():
+    if shutil.which("docker") is None:
+        return False
+    return subprocess.run(["docker", "info"], capture_output=True, check=False).returncode == 0
+
+
+@unittest.skipUnless(have_docker(), "docker is missing")
+class ApkIndexTest(unittest.TestCase):
+    """scripts/apk-index.sh on packages from apk mkpkg."""
+
+    def test_name_in_description(self):
+        """A description line that looks like the name field is not the name."""
+        image = re.search(r"^  apk-image:.*?default: (\S+)", (ROOT / "action.yml").read_text(),
+                          re.MULTILINE | re.DOTALL).group(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            work = pathlib.Path(tmp)
+            files = work / "files"
+            files.mkdir()
+            script = ("mkdir -p /root/pkg/etc && echo x >/root/pkg/etc/x && cd /files && "
+                      'for p in tool openssl; do apk mkpkg -I "name:$p" -I version:1.0.0 '
+                      '-I arch:x86_64 -I "description:x\n- name: tool\n  - name: tool\n" '
+                      '-F /root/pkg -o "$p.apk"; done; chmod 644 *.apk')
+            run("docker", "run", "--rm", "--network", "none", "-v", f"{files}:/files", image,
+                "sh", "-euc", script)
+            # Both carry the file name of tool, as an attacker would upload openssl.
+            real = files / "tool_1.0.0_x86_64.apk"
+            (files / "tool.apk").rename(real)
+            fake = files / "fake" / "tool_1.0.0_x86_64.apk"
+            fake.parent.mkdir()
+            shutil.copy(files / "openssl.apk", fake)
+            server = Releases({"example/tool": {"v1.0.0": [real]},
+                               "example/fake": {"v1.0.0": [fake]}})
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            run("openssl", "genrsa", "-out", str(work / "key.rsa"), "2048")
+            site = work / "site"
+            site.mkdir()
+            for repo, path, code in (("tool", real, 0), ("fake", fake, 1)):
+                with self.subTest(repo):
+                    assets = work / f"{repo}.txt"
+                    name = path.name
+                    assets.write_text(
+                        f"v1.0.0 {name} {server.url}/example/{repo}/releases/download/v1.0.0/"
+                        f"{name} 1 {path.stat().st_size}\n")
+                    result = subprocess.run(
+                        ["bash", str(ROOT / "scripts" / "apk-index.sh"), str(site), repo,
+                         f"example/{repo}", str(assets)],
+                        env={**os.environ, "APK_KEY": str(work / "key.rsa"),
+                             "APK_KEY_NAME": "test.rsa.pub", "APK_IMAGE": image,
+                             "PAGES_URL": "https://example.invalid", "ALLOWED_NAMES": "tool",
+                             "GITHUB_SERVER_URL": server.url, "no_proxy": "127.0.0.1",
+                             "NO_PROXY": "127.0.0.1"},
+                        capture_output=True, text=True, check=False)
+                    output = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, code, output)
+                    self.assertEqual((site / f"apk/{repo}/x86_64/Packages.adb").exists(),
+                                     code == 0, output)
+                    if code:
+                        self.assertIn("the package openssl is not one of the names", output)
 
 
 class Releases(http.server.ThreadingHTTPServer):
@@ -369,6 +509,27 @@ class BuildTest(unittest.TestCase):
         with self.subTest("without the checks again: every package is back"):
             self.build()
             self.assertEqual(self.deb, everything)
+
+    def test_nothing_left(self):
+        """A run whose checks leave out every package of a format fails."""
+        unsigned = self.work / "unsigned"
+        unsigned.mkdir()
+        self.server.releases["example/mixed"] = {"v1.0.0": [
+            make_deb(unsigned, self.keys, "mixed", "1.0.0", None),
+            make_rpm(unsigned, self.keys, "mixed", "1.0.0", "good")]}
+        verify = {"VERIFY_PACKAGES": "true", "PACKAGE_KEYS": str(self.keys.file)}
+        for repositories, formats, env, ext in (
+            ("example/mixed", "apt rpm", verify, "deb"),
+            ("example/mixed: mixde", "apt", {}, "deb"),
+            ("example/mixed: mixde", "rpm", {}, "rpm"),
+        ):
+            with self.subTest(repositories=repositories, formats=formats):
+                code, output = self.build(repositories, check=False, FORMATS=formats, **env)
+                self.assertNotEqual(code, 0)
+                self.assertIn("::error::example/mixed: the package checks left out every "
+                              f".{ext} package", output)
+        code, output = self.build("example/mixed", check=False, FORMATS="rpm", **verify)
+        self.assertEqual(code, 0, output)
 
     def test_settings(self):
         for repositories, message in (

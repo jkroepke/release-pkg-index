@@ -15,6 +15,9 @@ of the keyring made its signature; a signature by any other key, or none, does n
 gpgv checks the signatures, with an empty home directory, so only the keys of <keyring>
 count.
 
+The name of a .deb is the one that both dpkg and apt-ftparchive, which writes the index,
+read from it.
+
 Exits 0 when the package passes, 1 when it does not or is no valid package, with the
 reason on stderr, and 2 when the check itself can't run. The name is printed first, so it
 is there also when the signature fails.
@@ -23,13 +26,11 @@ is there also when the signature fails.
 import base64
 import contextlib
 import hashlib
-import io
 import re
 import shutil
 import struct
 import subprocess
 import sys
-import tarfile
 import tempfile
 
 
@@ -65,21 +66,36 @@ def ar_members(data):
     return members
 
 
-def deb_control(member, body):
-    """The control file from control.tar[.gz|.xz|.zst]."""
-    if member.endswith(".zst"):
-        if shutil.which("zstd") is None:
-            print("zstd is missing", file=sys.stderr)
-            sys.exit(2)
-        body = subprocess.run(["zstd", "-dc"], input=body, capture_output=True, check=True).stdout
-    with tarfile.open(fileobj=io.BytesIO(body), mode="r:*") as tar:
-        for info in tar:
-            if info.isfile() and info.name in ("control", "./control"):
-                return tar.extractfile(info).read(1 << 20).decode("utf-8", "replace")
-    raise Refused("no control file")
+def tool(*args):
+    """The output of a tool that reads the package, which refuses it by failing."""
+    if shutil.which(args[0]) is None:
+        print(f"{args[0]} is missing", file=sys.stderr)
+        sys.exit(2)
+    result = subprocess.run(args, capture_output=True, text=True, errors="replace", check=False)
+    if result.returncode != 0:
+        raise Refused(f"{args[0]} can't read it: {result.stderr.strip()}")
+    return result.stdout
 
 
-def deb(data):
+def deb_name(path):
+    """The package name, as dpkg installs the package and as the APT index lists it. Each
+    has its own way to read control.tar, and a parser here would be a third one: a package
+    that gives them different names is refused."""
+    installed = tool("dpkg-deb", "--field", path, "Package").strip()
+    # apt-ftparchive takes a directory.
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copy(path, f"{tmp}/package.deb")
+        hashes = [arg for name in ("MD5", "SHA1", "SHA256", "SHA512")
+                  for arg in ("-o", f"APT::FTPArchive::{name}=no")]
+        stanzas = tool("apt-ftparchive", *hashes, "packages", tmp)
+    indexed = re.findall(r"^Package:[ \t]*(.*?)[ \t]*$", stanzas, re.MULTILINE | re.IGNORECASE)
+    if indexed != [installed]:
+        raise Refused(f"dpkg reads the package name {installed!r}, "
+                      f"the APT index {', '.join(map(repr, indexed)) or 'none'}")
+    return installed
+
+
+def deb(path, data):
     """The package name, the signatures, and None: they cover the whole package."""
     members = ar_members(data)
     names = [name for name, _ in members]
@@ -88,16 +104,14 @@ def deb(data):
     if (len(members) < 3 or names[0] != "debian-binary" or not names[1].startswith("control.tar")
             or not names[2].startswith("data.tar")):
         raise Refused("not a .deb package: debian-binary, control.tar and data.tar don't lead")
-    try:
-        control = deb_control(names[1], members[1][1])
-    except (tarfile.TarError, OSError, EOFError, subprocess.CalledProcessError) as e:
-        raise Refused(f"can't read {names[1]}: {e}") from None
-    match = re.search(r"^Package:[ \t]*(\S+)[ \t]*$", control, re.MULTILINE)
-    if not match:
-        raise Refused("no Package field in the control file")
+    # dpkg stops at data.tar, but apt finds a second control.tar behind it, which no
+    # signature covers. dpkg skips names with an underscore, such as the signatures.
+    extra = [name for name in names[3:] if not name.startswith("_")]
+    if extra:
+        raise Refused(f"unexpected ar member {extra[0]!r} after data.tar")
     signed = b"".join(body for _, body in members[:3])
     signatures = [(body, signed, True) for name, body in members[3:] if name in DEB_SIGNATURES]
-    return match.group(1), signatures, None
+    return deb_name(path), signatures, None
 
 
 # --- .rpm ----------------------------------------------------------------------------
@@ -123,9 +137,13 @@ def rpm_header(data, pos):
     end = store + size
     if end > len(data):
         raise Refused("broken RPM header")
-    tags = {}
+    tags, seen = {}, set()
     for i in range(count):
         tag, kind, offset, n = struct.unpack(">IIII", data[index + 16 * i:index + 16 * i + 16])
+        # rpm could take the other one.
+        if tag in seen:
+            raise Refused(f"RPM header tag {tag} appears twice")
+        seen.add(tag)
         start = store + offset
         if offset >= size:
             continue
@@ -208,12 +226,15 @@ def main():
         data = f.read()
     try:
         if path.endswith(".deb"):
-            name, signatures, payload_ok = deb(data)
+            name, signatures, payload_ok = deb(path, data)
         elif path.endswith(".rpm"):
             name, signatures, payload_ok = rpm(data)
         else:
             print(f"{path}: neither .deb nor .rpm", file=sys.stderr)
             sys.exit(2)
+        # build.sh reads one line.
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9+._~^-]*", name):
+            raise Refused(f"{name!r} is not a package name")
         print(name, flush=True)
         if keyring is None:
             return
