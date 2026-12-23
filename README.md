@@ -233,7 +233,7 @@ If your packages are signed, as nfpm and GoReleaser do with a `_gpgorigin` membe
 the `.deb` and a header signature in the `.rpm`, turn on `verify-package-signatures`. It
 checks every `.deb` and `.rpm` against the keys in `public-key-file`, and leaves out, with
 a warning, every package that no key of that file signed: unsigned ones, ones signed
-with another key, and ones changed after signing. It also does what `skip-unsigned-rpms`
+with another or a revoked key, and ones changed after signing. It also does what `skip-unsigned-rpms`
 does. It is off by default, since `.deb` files are often unsigned; it doesn't cover
 `.apk` files.
 

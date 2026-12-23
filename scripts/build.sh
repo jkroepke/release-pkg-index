@@ -255,7 +255,7 @@ cache_key() {
 # cache key: the allowed names, and the package keys. Empty without either, so the caches
 # from before these settings stay valid. Raising vet_version checks the packages again on
 # the next run, for a check that got stricter.
-vet_version=2
+vet_version=3
 vetted() {
   [[ "${verify_packages}" == true || -n "${allowed_names["$1"]+set}" ]]
 }

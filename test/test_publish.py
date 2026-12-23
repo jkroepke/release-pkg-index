@@ -226,6 +226,7 @@ class PublishTest(unittest.TestCase):
         immutable = {
             "apt/demo/by-hash/SHA512/" + "a" * 128: b"a" * 90,
             "apt/demo/releases/v1.0.0.Packages": b"b" * 90,
+            "apt/tools/sources/demo/v1.0.0.Packages": b"g" * 90,
             "rpm/demo/snapshots/0123456789abcdef/repodata/repomd.xml": b"c" * 90,
             "rpm/demo/repodata/" + "d" * 64 + "-primary.xml.zst": b"d" * 90,
         }
@@ -239,11 +240,11 @@ class PublishTest(unittest.TestCase):
         out, code = self.publish(limit=200)
         self.assertIsNone(code, out)
         history = self.server.history()
-        self.assertEqual(len(history), 4, out)
-        self.assertIn("in 4 commits", out)
+        self.assertEqual(len(history), 5, out)
+        self.assertIn("in 5 commits", out)
         self.assertNotIn("::warning::", out)
         for number, commit in enumerate(history, 1):
-            self.assertTrue(commit["message"].endswith(f" ({number}/4)"), commit["message"])
+            self.assertTrue(commit["message"].endswith(f" ({number}/5)"), commit["message"])
         added = [path for commit in history for path in commit["additions"]]
         self.assertCountEqual(added, [*immutable, *mutable])
         for commit in history[:-1]:
@@ -255,7 +256,7 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(history[0]["parents"], [head])
         heads = [m["expectedHeadOid"] for m in self.server.mutations]
         self.assertEqual(heads[0], head)
-        self.assertEqual(len(set(heads)), 4)
+        self.assertEqual(len(set(heads)), 5)
 
     def test_new_branch(self):
         write(self.checkout, "gpg.asc", "key")

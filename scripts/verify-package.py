@@ -3,7 +3,8 @@
     verify-package.py <package> [<keyring>]
 
 <keyring> is a binary OpenPGP keyring (gpg --export). The package passes only when a key
-of the keyring made its signature; a signature by any other key, or none, does not count:
+of the keyring made its signature; a signature by any other key, a revoked one, or none,
+does not count:
 
 * .deb: a detached signature in the ar member _gpgorigin (or _gpgmaint, _gpgarchive), as
   nfpm and debsigs write it, over debian-binary, control.tar.* and data.tar.* in this
@@ -210,7 +211,9 @@ def verified(signature, signed, keyring, home):
         result = subprocess.run(
             ["gpgv", "--homedir", home, "--status-fd", "1", "--keyring", keyring, f.name, "-"],
             input=signed, capture_output=True, check=False)
-    return result.returncode == 0 and b"[GNUPG:] VALIDSIG " in result.stdout
+    # gpgv accepts a revoked key. An expired one stays good for the packages it signed.
+    return (result.returncode == 0 and b"[GNUPG:] VALIDSIG " in result.stdout
+            and b"[GNUPG:] REVKEYSIG " not in result.stdout)
 
 
 def main():

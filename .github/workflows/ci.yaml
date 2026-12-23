@@ -557,6 +557,12 @@ jobs:
               --title "${tag}" --generate-notes
           fi
           major="${tag%%.*}"
+          # A re-run of an older commit must not move the major tag back.
+          newest="$(git tag --list "${major}.*.*" | sort -V | tail -n 1)"
+          if [[ "${tag}" != "${newest}" ]]; then
+            echo "${major} stays at ${newest}, which is newer than ${tag}"
+            exit 0
+          fi
           git tag --force "${major}" "${tag}"
           git -c "credential.helper=" \
             -c "credential.helper=!f() { echo username=x-access-token; echo \"password=\${GH_TOKEN}\"; }; f" \
