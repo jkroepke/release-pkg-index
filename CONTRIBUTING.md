@@ -54,8 +54,8 @@ publishes to a throwaway branch needs a write token, so it runs on `main` and by
 (Actions, ci, Run workflow, on your branch), not on pull requests: a maintainer starts
 it for a change to [`scripts/publish.py`](scripts/publish.py) or the publish step. On pull
 requests it also shows the release that the squash merge would cut. The `fail` job of
-that workflow fails when any other job failed, and is skipped otherwise. The branch ruleset requires it, the DCO
-check, and the title and label checks of
+that workflow fails when any job that should run did not succeed, and is skipped otherwise.
+The branch ruleset requires it, the DCO check, and the title and label checks of
 [`pr-check.yaml`](.github/workflows/pr-check.yaml).
 
 If a check cannot run because of missing dependencies or network restrictions,
