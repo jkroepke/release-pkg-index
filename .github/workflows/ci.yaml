@@ -491,10 +491,26 @@ jobs:
             exit 1
           fi
 
-  # The one check a ruleset requires: it runs, and fails, only when a job before it failed
-  # or was cancelled. A skipped required check counts as passed.
+  # The one check a ruleset requires: it runs, and fails, only when a job before it did not
+  # succeed. A skipped required check counts as passed. !success() would also be true for
+  # the jobs that an event skips on purpose, so the jobs each event runs are listed: they
+  # must succeed, whatever else GitHub reports, for example for a job that never got a
+  # runner. Add a new job here and to needs.
   fail:
-    if: ${{ cancelled() || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'failure') }}
+    if: >-
+      ${{
+        cancelled()
+        || contains(needs.*.result, 'cancelled')
+        || contains(needs.*.result, 'failure')
+        || needs.self-test.result != 'success'
+        || needs.apk.result != 'success'
+        || needs.merged.result != 'success'
+        || needs.other-owner.result != 'success'
+        || needs.tests.result != 'success'
+        || (github.event_name == 'pull_request' && needs.super-linter.result != 'success')
+        || (github.event_name == 'pull_request' && needs.release-dry-run.result != 'success')
+        || (github.event_name != 'pull_request' && needs.publish.result != 'success')
+      }}
     needs: [super-linter, self-test, apk, merged, publish, other-owner, tests, release-dry-run, release]
     runs-on: ubuntu-26.04
     permissions: {}
